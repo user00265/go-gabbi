@@ -1,0 +1,10 @@
+# Japan: prefecture and city (Hokkaido, Sapporo-shi).
+cert JA1TST 339 2020-01-01 2035-12-31 12345
+station CALL JA1TST
+station DXCC 339
+station GRIDSQUARE QN03
+station CQZ 25
+station ITUZ 45
+station JA_PREFECTURE 01
+station JA_CITY_GUN_KU 0101
+run station.adi allowdupes=0 commit=0

@@ -1,0 +1,7 @@
+REC IDENT
+REC tCERT
+ERR 4	Invalid MODE (BOGUS)	Invalid MODE (BOGUS)
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT

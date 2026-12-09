@@ -1,0 +1,13 @@
+# daterange with a date filter that drops one in-range QSO (2024-06-01).
+cert KF0TST 291 2020-01-01 2025-12-31 12345
+cert KF0TST 291 2026-01-01 2035-12-31 12346
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+filter 2025-01-01 2035-12-31
+run daterange-filter.adi allowdupes=0 commit=0

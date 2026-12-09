@@ -1,0 +1,13 @@
+# Run 1 has one duplicate (seeded) and one new QSO and is rolled back; run 2 allows duplicates.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+seed KF0TST20MW1AW14.250CW2026-11-0115:30:00Z	CQZ: 4, GRIDSQUARE: EM10DH, IOTA: NA-001, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX
+run restart.adi allowdupes=0 commit=0
+run restart.adi allowdupes=1 commit=1

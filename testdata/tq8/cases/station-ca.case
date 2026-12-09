@@ -1,0 +1,10 @@
+# Canada: province and a park (Manitoba, International Peace Garden).
+cert VE4TST 1 2020-01-01 2035-12-31 12345
+station CALL VE4TST
+station DXCC 1
+station GRIDSQUARE DN99
+station CQZ 4
+station ITUZ 3
+station CA_PROVINCE MB
+station CA_US_PARK AA12
+run station.adi allowdupes=0 commit=0

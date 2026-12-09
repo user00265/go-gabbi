@@ -1,0 +1,10 @@
+# Helper: its run 1 .db is the seed row of dupe-gained (station without IOTA).
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station US_STATE TX
+station US_COUNTY Travis
+run dupe-seed.adi allowdupes=0 commit=1

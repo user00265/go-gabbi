@@ -1,0 +1,11 @@
+REC IDENT
+ERR 29	QSO date is not within the date range specified on your Callsign Certificate	KF0TST|UNITED STATES OF AMERICA
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+ERR 29	QSO date is not within the date range specified on your Callsign Certificate	KF0TST|UNITED STATES OF AMERICA

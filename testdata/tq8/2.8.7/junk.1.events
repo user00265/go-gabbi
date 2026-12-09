@@ -1,0 +1,16 @@
+REC IDENT
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+ERR 4	Invalid amateur CALL (W1AW-1)	Invalid amateur CALL (W1AW-1)
+ERR 4	Invalid BAND (99M)	Invalid BAND (99M)
+ERR 4	Invalid MODE (FOO)	Invalid MODE (FOO)
+REC tCONTACT
+REC tCONTACT
+REC tCONTACT
+ERR 4	SAT_NAME set but PROP_MODE is not 'SAT'	SAT_NAME set but PROP_MODE is not 'SAT'
+ERR 4	PROP_MODE = 'SAT' but no SAT_NAME	PROP_MODE = 'SAT' but no SAT_NAME
+ERR 4	Invalid SAT_NAME (AO-007)	Invalid SAT_NAME (AO-007)
+REC tCONTACT
+REC tCONTACT

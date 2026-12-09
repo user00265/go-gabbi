@@ -1,0 +1,11 @@
+# US: state, county and park (Big Bend National Park).
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE DL89
+station CQZ 4
+station ITUZ 7
+station US_STATE TX
+station US_COUNTY Brewster
+station US_PARK NP04
+run station.adi allowdupes=0 commit=0

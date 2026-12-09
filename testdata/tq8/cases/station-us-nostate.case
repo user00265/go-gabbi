@@ -1,0 +1,8 @@
+# US without a state.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+run station.adi allowdupes=0 commit=0

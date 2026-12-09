@@ -1,0 +1,13 @@
+kind new
+callsign KF0TST
+name John Q Publics
+email john@example.org
+address1 1 Main Street
+address2
+city Dona Ana
+state NM
+postal 88001
+country USA
+dxcc 291
+notbefore 2020-05-14
+notafter 2029-03-19

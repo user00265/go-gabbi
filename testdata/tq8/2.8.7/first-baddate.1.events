@@ -1,0 +1,7 @@
+ERR 22	Invalid date format	
+REC IDENT
+ERR 4	Invalid BAND ()	Invalid BAND ()
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT

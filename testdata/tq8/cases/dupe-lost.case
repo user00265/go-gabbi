@@ -1,0 +1,12 @@
+# Seed row has IOTA (copied from dupe-same.1.db); the station has none.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station US_STATE TX
+station US_COUNTY Travis
+seed KF0TST20MW1AW14.250CW2026-11-0115:30:00Z	CQZ: 4, GRIDSQUARE: EM10DH, IOTA: NA-001, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX
+run dupe-seed.adi allowdupes=0 commit=1
+run dupe-seed.adi allowdupes=0 commit=1

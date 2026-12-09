@@ -1,0 +1,11 @@
+# Invalid records between two valid ones.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+run junk.adi allowdupes=0 commit=0

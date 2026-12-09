@@ -15,8 +15,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -82,12 +80,12 @@ func normalizeRequestGolden(data []byte) ([]byte, error) {
 }
 
 func TestRequestGoldenComparisonRejectsMarkerEncoding(t *testing.T) {
-	for _, tc := range []struct{ file, marker string }{
-		{"new.tq5", "TQSL_CRQ_NEW"},
-		{"additional.tq5", "TQSL_CRQ_ADDITIONAL"},
+	for _, tc := range []struct{ name, marker string }{
+		{"new", "TQSL_CRQ_NEW"},
+		{"additional", "TQSL_CRQ_ADDITIONAL"},
 	} {
-		t.Run(tc.file, func(t *testing.T) {
-			fixture := readTestdata(t, "tq5/"+tc.file)
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readTestdata(t, "tq5/"+fixtureVersions()[0]+"/"+tc.name+".tq5")
 			want, err := normalizeRequestGolden(fixture)
 			if err != nil {
 				t.Fatal(err)
@@ -139,138 +137,141 @@ func readRequestFields(t testing.TB, data []byte) []requestField {
 	return fields
 }
 
+// tq5KnownGaps lists golden cases that should pass and do not yet, each with
+// the audit finding that explains it. A later task deletes an entry when it
+// corrects the library.
+var tq5KnownGaps = map[string]string{
+	"nonascii":  "F-2",
+	"longemail": "F-1",
+}
+
+// TestBuildRequestTrustedQSLGolden builds each tq5 case with BuildRequest and
+// compares it with the request TrustedQSL wrote, for every fixture version.
 func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
-	fixture := func(name string) []byte {
-		t.Helper()
-		if dir := os.Getenv("GABBI_TQ5_FIXTURE_DIR"); dir != "" {
-			data, err := os.ReadFile(filepath.Join(dir, name))
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			block, _ := pem.Decode(readTestdata(t, "tq5/"+version+"/signer.pem"))
+			if block == nil {
+				t.Fatal("invalid fixture certificate")
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return data
-		}
-		return readTestdata(t, "tq5/"+name)
-	}
-	block, _ := pem.Decode(fixture("signer.pem"))
-	if block == nil {
-		t.Fatal("invalid fixture certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtureKey, ok := cert.PublicKey.(*rsa.PublicKey)
-	if !ok {
-		t.Fatal("fixture certificate key is not RSA")
-	}
-	key, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// Best effort: clear accessible private integers. Go and crypto packages
-		// can retain internal copies that cannot be explicitly erased.
-		clearInt := func(n *big.Int) {
-			if n != nil {
-				clear(n.Bits())
-				n.SetInt64(0)
+			fixtureKey, ok := cert.PublicKey.(*rsa.PublicKey)
+			if !ok {
+				t.Fatal("fixture certificate key is not RSA")
 			}
-		}
-		clearInt(key.D)
-		for _, prime := range key.Primes {
-			clearInt(prime)
-		}
-		clearInt(key.Precomputed.Dp)
-		clearInt(key.Precomputed.Dq)
-		clearInt(key.Precomputed.Qinv)
-		*key = rsa.PrivateKey{}
-	})
-	signerCert := *cert
-	signerCert.PublicKey = &key.PublicKey
-	c, err := ParseCertificate(&signerCert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cred, err := NewCredential(c, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		file string
-		kind RequestKind
-	}{{"new.tq5", NewRequest}, {"additional.tq5", Additional}} {
-		t.Run(tc.file, func(t *testing.T) {
-			goldenBytes := fixture(tc.file)
-			gold := readRequestFields(t, goldenBytes)
-			r := sampleRequest()
-			r.City = "Dona Ana"
-			r.Kind = tc.kind
-			if tc.kind == Additional {
-				r.Signer = &cred
-			}
-			gotBytes, _, err := BuildRequest(cfg, r, Ident{Program: "TQSL", Version: "2.8.7"}, rand.Reader)
+			key, err := rsa.GenerateKey(rand.Reader, 1024)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := readRequestFields(t, gotBytes)
-			wantNormalized, err := normalizeRequestGolden(goldenBytes)
+			t.Cleanup(func() {
+				// Best effort: clear accessible private integers. Go and crypto packages
+				// can retain internal copies that cannot be explicitly erased.
+				clearInt := func(n *big.Int) {
+					if n != nil {
+						clear(n.Bits())
+						n.SetInt64(0)
+					}
+				}
+				clearInt(key.D)
+				for _, prime := range key.Primes {
+					clearInt(prime)
+				}
+				clearInt(key.Precomputed.Dp)
+				clearInt(key.Precomputed.Dq)
+				clearInt(key.Precomputed.Qinv)
+				*key = rsa.PrivateKey{}
+			})
+			signerCert := *cert
+			signerCert.PublicKey = &key.PublicKey
+			c, err := ParseCertificate(&signerCert)
 			if err != nil {
-				t.Fatalf("fixture: %v", err)
+				t.Fatal(err)
 			}
-			gotNormalized, err := normalizeRequestGolden(gotBytes)
+			cred, err := NewCredential(c, key)
 			if err != nil {
-				t.Fatalf("generated request: %v", err)
+				t.Fatal(err)
 			}
-			if !bytes.Equal(gotNormalized, wantNormalized) {
-				t.Fatalf("normalized request differs from TrustedQSL\ngot: %q\nwant: %q", gotNormalized, wantNormalized)
-			}
-			if len(got) != len(gold) {
-				t.Fatalf("field counts: got %d want %d", len(got), len(gold))
-			}
-			for i := range gold {
-				if got[i].name != gold[i].name {
-					t.Fatalf("field %d: %s vs %s", i, got[i].name, gold[i].name)
-				}
-				if got[i].name != "TQSL_CRQ_REQUEST" && got[i].name != "TQSL_CRQ_SIGNATURE" && got[i].value != gold[i].value {
-					t.Fatalf("%s: %q vs %q", got[i].name, got[i].value, gold[i].value)
-				}
-			}
-			if !bytes.Contains(gotBytes, []byte("<TQSL_CRQ_ADDRESS2:0>\n\n")) || !bytes.Contains(goldenBytes, []byte("<TQSL_CRQ_ADDRESS2:0>\n\n")) {
-				t.Fatal("empty field differs from TrustedQSL")
-			}
-			fixtureCSR, fixtureDER := parseRequestCSR(t, gold)
-			builtCSR, builtDER := parseRequestCSR(t, got)
-			for _, csr := range []*x509.CertificateRequest{fixtureCSR, builtCSR} {
-				if err := csr.CheckSignature(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !bytes.Equal(fixtureCSR.RawSubject, builtCSR.RawSubject) || fixtureCSR.SignatureAlgorithm != builtCSR.SignatureAlgorithm || len(fixtureCSR.Extensions) != len(builtCSR.Extensions) {
-				t.Fatal("CSR subject or algorithm differs")
-			}
-			if tc.kind == Additional {
-				// Verify the TrustedQSL signature against the public certificate.
-				h := sha1.Sum(fixtureDER)
-				goldSig, err := base64.StdEncoding.DecodeString(fieldValue(t, gold, "TQSL_CRQ_SIGNATURE"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := rsa.VerifyPKCS1v15(fixtureKey, crypto.SHA1, h[:], goldSig); err != nil {
-					t.Fatalf("TrustedQSL signature: %v", err)
-				}
-				sig, err := base64.StdEncoding.DecodeString(fieldValue(t, got, "TQSL_CRQ_SIGNATURE"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				builtHash := sha1.Sum(builtDER)
-				expected, err := rsa.SignPKCS1v15(nil, key, crypto.SHA1, builtHash[:])
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(sig, expected) {
-					t.Fatal("signature differs from RSA PKCS#1 v1.5")
-				}
+			for _, name := range caseNames(t, "tq5") {
+				t.Run(name, func(t *testing.T) {
+					if id, ok := tq5KnownGaps[name]; ok {
+						t.Skipf("known gap %s", id)
+					}
+					r := loadTQ5Case(t, name)
+					goldenBytes := readTestdata(t, "tq5/"+version+"/"+name+".tq5")
+					gold := readRequestFields(t, goldenBytes)
+					if r.Kind != NewRequest {
+						r.Signer = &cred
+					}
+					gotBytes, _, err := BuildRequest(cfg, r, Ident{Program: "TQSL", Version: version}, rand.Reader)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// The two strings have the same length, so no field length changes.
+					gotBytes = bytes.Replace(gotBytes, []byte("Lib: V"+tqslLibVersion), []byte("Lib: V"+version), 1)
+					got := readRequestFields(t, gotBytes)
+					wantNormalized, err := normalizeRequestGolden(goldenBytes)
+					if err != nil {
+						t.Fatalf("fixture: %v", err)
+					}
+					gotNormalized, err := normalizeRequestGolden(gotBytes)
+					if err != nil {
+						t.Fatalf("generated request: %v", err)
+					}
+					if !bytes.Equal(gotNormalized, wantNormalized) {
+						t.Fatalf("normalized request differs from TrustedQSL\ngot: %q\nwant: %q", gotNormalized, wantNormalized)
+					}
+					if len(got) != len(gold) {
+						t.Fatalf("field counts: got %d want %d", len(got), len(gold))
+					}
+					for i := range gold {
+						if got[i].name != gold[i].name {
+							t.Fatalf("field %d: %s vs %s", i, got[i].name, gold[i].name)
+						}
+						if got[i].name != "TQSL_CRQ_REQUEST" && got[i].name != "TQSL_CRQ_SIGNATURE" && got[i].value != gold[i].value {
+							t.Fatalf("%s: %q vs %q", got[i].name, got[i].value, gold[i].value)
+						}
+					}
+					if r.Address2 == "" && (!bytes.Contains(gotBytes, []byte("<TQSL_CRQ_ADDRESS2:0>\n\n")) || !bytes.Contains(goldenBytes, []byte("<TQSL_CRQ_ADDRESS2:0>\n\n"))) {
+						t.Fatal("empty field differs from TrustedQSL")
+					}
+					fixtureCSR, fixtureDER := parseRequestCSR(t, gold)
+					builtCSR, builtDER := parseRequestCSR(t, got)
+					for _, csr := range []*x509.CertificateRequest{fixtureCSR, builtCSR} {
+						if err := csr.CheckSignature(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if !bytes.Equal(fixtureCSR.RawSubject, builtCSR.RawSubject) || fixtureCSR.SignatureAlgorithm != builtCSR.SignatureAlgorithm || len(fixtureCSR.Extensions) != len(builtCSR.Extensions) {
+						t.Fatal("CSR subject or algorithm differs")
+					}
+					if r.Kind != NewRequest {
+						// Verify the TrustedQSL signature against the public certificate.
+						h := sha1.Sum(fixtureDER)
+						goldSig, err := base64.StdEncoding.DecodeString(fieldValue(t, gold, "TQSL_CRQ_SIGNATURE"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := rsa.VerifyPKCS1v15(fixtureKey, crypto.SHA1, h[:], goldSig); err != nil {
+							t.Fatalf("TrustedQSL signature: %v", err)
+						}
+						sig, err := base64.StdEncoding.DecodeString(fieldValue(t, got, "TQSL_CRQ_SIGNATURE"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						builtHash := sha1.Sum(builtDER)
+						expected, err := rsa.SignPKCS1v15(nil, key, crypto.SHA1, builtHash[:])
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !bytes.Equal(sig, expected) {
+							t.Fatal("signature differs from RSA PKCS#1 v1.5")
+						}
+					}
+				})
 			}
 		})
 	}

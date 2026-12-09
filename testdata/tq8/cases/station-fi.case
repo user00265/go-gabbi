@@ -1,0 +1,9 @@
+# Finland: kunta (Somero).
+cert OH2TST 224 2020-01-01 2035-12-31 12345
+station CALL OH2TST
+station DXCC 224
+station GRIDSQUARE KP10
+station CQZ 15
+station ITUZ 18
+station FI_KUNTA 100
+run station.adi allowdupes=0 commit=0

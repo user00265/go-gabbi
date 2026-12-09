@@ -5,9 +5,6 @@
 2.8.7 (Debian `trustedqsl` 2.8.7-1) and 2.8.8 (built from ARRL's source
 tarball). The images are described in `testdata/tqsl/Containerfile.VERSION`.
 
-The `*.gabbi` files directly in this directory come from the earlier
-five-case harness and stay until the golden tests move to the new layout.
-
 ## Regenerating
 
 ```sh
@@ -54,6 +51,44 @@ startup (`tqsl.cpp:6390-6397`), so the database exists and no run sees
 `tqsl_putDuplicateRecord` and committed. ADIF files named by `run` are read
 from `cases/`. `cases/selftest/` holds hand-written files for the reader
 tests in `fixture_test.go`; the harness does not run them.
+
+## Cases
+
+| Case | What it covers |
+|---|---|
+| `normal`, `chained`, `switch`, `switch-chained`, `dupe-preamble` | One certificate, a chained mode map, two certificates, and a duplicate before a certificate switch. |
+| `bands` | FREQ-only records, odd frequencies and the receive side. |
+| `modes` | Mode and submode mapping. |
+| `sat` | Satellite and EME propagation modes. |
+| `calls` | Call sign shapes. |
+| `first-freq`, `first-baddate`, `first-nocall` | The first record or records have no BAND. |
+| `junk` | Invalid records between valid ones. |
+| `daterange`, `daterange-filter` | Certificate date ranges, and a date filter that drops one QSO. TrustedQSL applies the filter before the certificate check, so the filter has its own case. |
+| `station-ca`, `station-ja`, `station-fi`, `station-us-park`, `station-us-nostate`, `station-zones-none`, `station-grid-list`, `station-grid-lower` | Station records for other entities and for missing or unusual fields. |
+| `dupe-same`, `dupe-changed`, `dupe-gained`, `dupe-lost`, `dupe-legacy`, `dupe-legacy-current`, `restart` | The duplicate database. |
+| `dupe-gained-seed` | Helper. Its run 1 `.db` holds the row that `dupe-gained` seeds. |
+| `deferred-station` | A mode map whose second step fails, with two certificates. |
+
+The seed lines of the `dupe-*` and `restart` cases are copied from the `.db`
+files of `dupe-same` and `dupe-gained-seed`. A legacy key is the `SIGNDATA` of
+the QSO followed by the certificate serial in uppercase hex (12345 is `3039`).
+TrustedQSL never reads the value of a legacy row, so the case files give it a
+placeholder.
+
+## Golden tests
+
+`TestSignTrustedQSLGolden` runs every case for every version in
+`fixtureVersions()`. A case whose events hold an error other than 23 and 37 is
+skipped, with the codes in the skip message, because the policy test covers
+what to do with a bad QSO. For the other cases the test signs each run with
+`Compliant`, then compares the records, the report and the duplicate store
+with the run's `.gabbi`, `.events` and `.db`. `tq8KnownGaps` lists the cases
+that do not pass yet, each with an audit finding id.
+
+`TestFixtureVersionsAgree` checks that 2.8.7 and 2.8.8 gave the same results.
+Events and databases must match byte for byte. Records must match once the
+version strings are masked and the certificate and signature values are left
+out.
 
 ## Output
 

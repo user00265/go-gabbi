@@ -1,0 +1,14 @@
+# Chained mode map, two certificates; QSO 1 CW on the first, QSO 2 FM on the second.
+cert KF0TST 291 2020-01-01 2025-12-31 12345
+cert KF0TST 291 2026-01-01 2035-12-31 12346
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+modemap CW SSB
+modemap SSB BOGUS
+run deferred-station.adi allowdupes=0 commit=0

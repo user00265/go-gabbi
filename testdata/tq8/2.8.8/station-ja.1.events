@@ -1,0 +1,6 @@
+REC IDENT
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+REC tCONTACT

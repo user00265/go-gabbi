@@ -1,0 +1,14 @@
+# Seed holds the legacy key and the current key; the current row has a different grid.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+seed 4EM10DHNA-0017TRAVISTX20MW1AW14.250CW2026-11-0115:30:00Z3039	1
+seed KF0TST20MW1AW14.250CW2026-11-0115:30:00Z	CQZ: 4, GRIDSQUARE: EM11DH, IOTA: NA-001, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX
+run dupe-seed.adi allowdupes=0 commit=1
+run dupe-seed.adi allowdupes=0 commit=1

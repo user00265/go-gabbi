@@ -8,208 +8,154 @@ import (
 	"crypto/sha1"
 	"crypto/x509"
 	"encoding/base64"
-	"os"
-	"path/filepath"
+	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
+// tq8KnownGaps lists golden cases that should pass and do not yet, each with
+// the audit finding that explains it. A later task deletes an entry when it
+// corrects the library.
+var tq8KnownGaps = map[string]string{
+	"station-grid-lower":  "A-1",
+	"dupe-gained":         "C-1",
+	"dupe-lost":           "C-1",
+	"dupe-legacy":         "C-2",
+	"dupe-legacy-current": "C-2",
+}
+
+// fixtureErrorCodes returns the codes of the QSO errors in events, leaving
+// out code 23 (TQSL_SIGNINIT_ERROR), which the harness raises once per
+// certificate, and code 37 (duplicate).
+func fixtureErrorCodes(events []fixtureEvent) []int {
+	var codes []int
+	for _, e := range events {
+		if e.Rec == "" && e.Code != 23 && e.Code != 37 && !slices.Contains(codes, e.Code) {
+			codes = append(codes, e.Code)
+		}
+	}
+	return codes
+}
+
+// TestSignTrustedQSLGolden signs each case's QSOs and compares the records
+// with what TrustedQSL wrote, for every fixture version. A case whose events
+// hold an error other than a duplicate is a policy question and belongs to
+// the policy test.
 func TestSignTrustedQSLGolden(t *testing.T) {
-	fixture := func(name string) []byte {
-		t.Helper()
-		if dir := os.Getenv("GABBI_TQ8_FIXTURE_DIR"); dir != "" {
-			data, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return data
-		}
-		return readTestdata(t, "tq8/"+name)
-	}
-
-	goldenStation := Station{
-		Call:       "KF0TST",
-		DXCC:       291,
-		GridSquare: "em10dh",
-		CQZ:        4,
-		ITUZ:       7,
-		IOTA:       "na-001",
-		Fields: map[string]string{
-			"US_STATE":  "TX",
-			"US_COUNTY": "Travis",
-		},
-	}
-
-	qso := func(call string, year int, month time.Month, day int) QSO {
-		return QSO{
-			Call: call,
-			Band: "20M",
-			Mode: "CW",
-			Freq: "14.250",
-			Time: time.Date(year, month, day, 15, 30, 0, 0, time.UTC),
-		}
-	}
-
-	newCred := func(t *testing.T, notBefore, notAfter string) Credential {
-		t.Helper()
-		return newTestCredentialWith(t, testCertFields{
-			Callsign:     "KF0TST",
-			QSONotBefore: notBefore,
-			QSONotAfter:  notAfter,
-			DXCC:         "291",
-		})
-	}
-
-	singleContacts := []QSO{
-		qso("W1AW", 2026, time.November, 1),
-		qso("K1ABC", 2026, time.November, 2),
-	}
-	switchContacts := []QSO{
-		qso("W1AW", 2025, time.November, 1),
-		qso("K1ABC", 2025, time.November, 2),
-		qso("N1TST", 2026, time.November, 1),
-		qso("W2XYZ", 2025, time.November, 3),
-	}
-	dupeSeed := []QSO{
-		qso("W1AW", 2026, time.November, 1),
-	}
-	dupeContacts := []QSO{
-		qso("W1AW", 2026, time.November, 1),
-		qso("K1NEW", 2025, time.November, 1),
-	}
-
-	type goldenCase struct {
-		file       string
-		chained    bool
-		twoCerts   bool
-		seedDupes  bool
-		qsos       []QSO
-		wantSigned int
-		wantDupes  int
-	}
-
-	cases := []goldenCase{
-		{
-			file:       "normal.gabbi",
-			qsos:       singleContacts,
-			wantSigned: 2,
-		},
-		{
-			file:       "chained.gabbi",
-			chained:    true,
-			qsos:       singleContacts,
-			wantSigned: 2,
-		},
-		{
-			file:       "switch.gabbi",
-			twoCerts:   true,
-			qsos:       switchContacts,
-			wantSigned: 4,
-		},
-		{
-			file:       "switch-chained.gabbi",
-			chained:    true,
-			twoCerts:   true,
-			qsos:       switchContacts,
-			wantSigned: 4,
-		},
-		{
-			file:       "dupe-preamble.gabbi",
-			twoCerts:   true,
-			seedDupes:  true,
-			qsos:       dupeContacts,
-			wantSigned: 1,
-			wantDupes:  1,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.file, func(t *testing.T) {
-			goldBytes := fixture(tc.file)
-			goldRecs := parseGAbbI(t, goldBytes)
-
-			// Verify every golden tCERT record matches recCert(cert, uid) byte-for-byte,
-			// and extract the public certificates for signature verification.
-			goldCerts := verifyGoldenCerts(t, goldBytes, goldRecs)
-			if len(goldCerts) == 0 {
-				t.Fatal("golden fixture has no tCERT records")
-			}
-
-			// Verify every golden tCONTACT RSA-1024 SHA-1 signature against the
-			// matching public certificate extracted from the golden tCERT records.
-			verifyContactSignatures(t, "golden", goldRecs, goldCerts)
-
-			// Build matching ephemeral in-memory RSA-1024 credentials and run Sign.
-			cfg := loadTestConfig(t, "config-11.35.xml")
-			if tc.chained {
-				cfg.adifMap["CW"] = "SSB"
-				cfg.adifMap["SSB"] = "DATA"
-			}
-
-			var creds []Credential
-			if tc.twoCerts {
-				creds = []Credential{
-					newCred(t, "2020-01-01", "2025-12-31"),
-					newCred(t, "2026-01-01", "2035-12-31"),
-				}
-			} else {
-				creds = []Credential{
-					newCred(t, "2020-01-01", "2035-12-31"),
-				}
-			}
-
-			opt := SignOptions{
-				Action: Compliant,
-				Ident:  Ident{Program: "go-gabbi-fixture", Version: "2.8.7"},
-			}
-			if tc.seedDupes {
-				store := newMapStore()
-				var seedOut bytes.Buffer
-				seedRep, err := Sign(context.Background(), &seedOut, cfg, creds, goldenStation, slices.Values(dupeSeed), SignOptions{
-					Action: Compliant,
-					Dupes:  store,
-					Ident:  opt.Ident,
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			for _, name := range caseNames(t, "tq8") {
+				t.Run(name, func(t *testing.T) {
+					c := loadTQ8Case(t, name)
+					var codes []int
+					for run := 1; run <= len(c.Runs); run++ {
+						for _, code := range fixtureErrorCodes(readEvents(t, version, name, run)) {
+							if !slices.Contains(codes, code) {
+								codes = append(codes, code)
+							}
+						}
+					}
+					if len(codes) > 0 {
+						t.Skipf("TrustedQSL reports error codes %v for this case: policy test", codes)
+					}
+					if id, ok := tq8KnownGaps[name]; ok {
+						t.Skipf("known gap %s", id)
+					}
+					goldenSignCase(t, version, c)
 				})
-				if err != nil || seedRep.Signed != 1 || !seedRep.Commit {
-					t.Fatalf("seed Sign = %v, report %+v", err, seedRep)
-				}
-				opt.Dupes = store
 			}
-
-			var gotOut bytes.Buffer
-			rep, err := Sign(context.Background(), &gotOut, cfg, creds, goldenStation, slices.Values(tc.qsos), opt)
-			if err != nil {
-				t.Fatalf("Sign error: %v (report %+v)", err, rep)
-			}
-			if rep.Signed != tc.wantSigned || rep.Duplicates != tc.wantDupes {
-				t.Fatalf("report Signed=%d Duplicates=%d, want %d and %d", rep.Signed, rep.Duplicates, tc.wantSigned, tc.wantDupes)
-			}
-
-			gotRecs := parseGAbbI(t, gotOut.Bytes())
-
-			// Compare Go output against TrustedQSL golden records.
-			compareGAbbIRecords(t, gotRecs, goldRecs)
-
-			// Parse the emitted tCERT records from Go's output, confirm their count,
-			// order, and ARRL metadata match the golden tCERT records, and verify
-			// Go's emitted signatures against those parsed certificates.
-			gotCerts := parseRecordCerts(t, "go-gabbi", gotRecs)
-			if len(gotCerts) != len(goldCerts) {
-				t.Fatalf("go-gabbi emitted %d tCERT records, want %d", len(gotCerts), len(goldCerts))
-			}
-			for i := range goldCerts {
-				gc, wc := gotCerts[i], goldCerts[i]
-				if gc.Callsign != wc.Callsign || gc.DXCC != wc.DXCC ||
-					gc.QSONotBefore != wc.QSONotBefore || gc.QSONotAfter != wc.QSONotAfter {
-					t.Errorf("go-gabbi tCERT %d = (%s, DXCC %d, %s..%s), want (%s, DXCC %d, %s..%s)",
-						i+1, gc.Callsign, gc.DXCC, gc.QSONotBefore, gc.QSONotAfter,
-						wc.Callsign, wc.DXCC, wc.QSONotBefore, wc.QSONotAfter)
-				}
-			}
-			verifyContactSignatures(t, "go-gabbi", gotRecs, gotCerts)
 		})
+	}
+}
+
+// goldenSignCase runs the runs of c through Sign and compares each with the
+// fixture of the same number.
+func goldenSignCase(t *testing.T, version string, c tq8Case) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	for _, m := range c.ModeMap {
+		cfg.adifMap[m[0]] = m[1]
+	}
+	creds := make([]Credential, len(c.Certs))
+	for i, f := range c.Certs {
+		creds[i] = newTestCredentialWith(t, f)
+	}
+	store := newMapStore()
+	for _, kv := range c.Seeds {
+		store.m[kv[0]] = kv[1]
+	}
+
+	for i, run := range c.Runs {
+		n := i + 1
+		events := readEvents(t, version, c.Name, n)
+		wantSigned, wantDupes := 0, 0
+		for _, e := range events {
+			switch {
+			case e.Rec == "tCONTACT":
+				wantSigned++
+			case e.Rec == "" && e.Code == 37:
+				wantDupes++
+			}
+		}
+
+		before := maps.Clone(store.m)
+		var out bytes.Buffer
+		rep, err := Sign(context.Background(), &out, cfg, creds, c.Station, slices.Values(readADIFQSOs(t, run.ADIF)), SignOptions{
+			Action:  Compliant,
+			Dupes:   store,
+			From:    c.From,
+			To:      c.To,
+			Restart: run.AllowDupes,
+			Ident:   Ident{Program: "go-gabbi-fixture", Version: version},
+		})
+		if !run.Commit {
+			store.m = before
+		}
+		if wantDB := readDB(t, version, c.Name, n); !maps.Equal(store.m, wantDB) {
+			t.Errorf("run %d: duplicate store\n got %q\nwant %q", n, store.m, wantDB)
+		}
+		if wantSigned == 0 {
+			if !errors.Is(err, ErrNoQSOs) {
+				t.Fatalf("run %d: Sign error = %v, want ErrNoQSOs (fixture has no tCONTACT)", n, err)
+			}
+		} else if err != nil {
+			t.Fatalf("run %d: Sign error: %v (report %+v)", n, err, rep)
+		}
+		if rep.Signed != wantSigned || rep.Duplicates != wantDupes || rep.Failed != 0 || rep.OutOfRange != 0 {
+			t.Fatalf("run %d: report Signed=%d Duplicates=%d Failed=%d OutOfRange=%d, want %d signed and %d duplicates",
+				n, rep.Signed, rep.Duplicates, rep.Failed, rep.OutOfRange, wantSigned, wantDupes)
+		}
+		if rep.Commit != (wantSigned > 0) {
+			t.Errorf("run %d: report Commit = %t, want %t", n, rep.Commit, wantSigned > 0)
+		}
+
+		goldBytes := readTestdata(t, fmt.Sprintf("tq8/%s/%s.%d.gabbi", version, c.Name, n))
+		goldRecs := parseGAbbI(t, goldBytes)
+		goldCerts := verifyGoldenCerts(t, goldBytes, goldRecs)
+		if len(goldCerts) == 0 {
+			t.Fatalf("run %d: golden fixture has no tCERT records", n)
+		}
+		verifyContactSignatures(t, "golden", goldRecs, goldCerts)
+
+		gotRecs := parseGAbbI(t, out.Bytes())
+		compareGAbbIRecords(t, gotRecs, goldRecs)
+		gotCerts := parseRecordCerts(t, "go-gabbi", gotRecs)
+		if len(gotCerts) != len(goldCerts) {
+			t.Fatalf("run %d: go-gabbi emitted %d tCERT records, want %d", n, len(gotCerts), len(goldCerts))
+		}
+		for j := range goldCerts {
+			gc, wc := gotCerts[j], goldCerts[j]
+			if gc.Callsign != wc.Callsign || gc.DXCC != wc.DXCC ||
+				gc.QSONotBefore != wc.QSONotBefore || gc.QSONotAfter != wc.QSONotAfter {
+				t.Errorf("run %d: go-gabbi tCERT %d = (%s, DXCC %d, %s..%s), want (%s, DXCC %d, %s..%s)",
+					n, j+1, gc.Callsign, gc.DXCC, gc.QSONotBefore, gc.QSONotAfter,
+					wc.Callsign, wc.DXCC, wc.QSONotBefore, wc.QSONotAfter)
+			}
+		}
+		verifyContactSignatures(t, "go-gabbi", gotRecs, gotCerts)
 	}
 }
 
@@ -298,12 +244,10 @@ func extractRawCertRecords(t *testing.T, data []byte) []string {
 // against the public certificate in certs whose QSO date range covers QSO_DATE.
 func verifyContactSignatures(t *testing.T, label string, recs []gRecord, certs []*Certificate) {
 	t.Helper()
-	contacts := 0
 	for idx, r := range recs {
 		if r.Type != "tCONTACT" {
 			continue
 		}
-		contacts++
 		qsoDateStr, ok := r.get("QSO_DATE")
 		if !ok {
 			t.Fatalf("%s record %d: tCONTACT has no QSO_DATE", label, idx)
@@ -347,9 +291,6 @@ func verifyContactSignatures(t *testing.T, label string, recs []gRecord, certs [
 				label, idx, fieldVal(r, "CALL"), qsoDateStr, err)
 		}
 	}
-	if contacts == 0 {
-		t.Fatalf("%s: no tCONTACT records found", label)
-	}
 }
 
 func fieldVal(r gRecord, name string) string {
@@ -391,8 +332,9 @@ func compareGAbbIRecords(t *testing.T, got, want []gRecord) {
 			switch wf.name {
 			case "TQSL_IDENT":
 				// Intentionally different tail (no "Source: ... Writer: ...").
-				if !strings.Contains(gf.value, "Config: V11.35") || !strings.Contains(gf.value, "AllowDupes: false") {
-					t.Errorf("record %d TQSL_IDENT = %q, missing expected config/dupes fields", i, gf.value)
+				allow := "AllowDupes: " + strconv.FormatBool(strings.Contains(wf.value, "AllowDupes: true"))
+				if !strings.Contains(gf.value, "Config: V11.35") || !strings.Contains(gf.value, allow) {
+					t.Errorf("record %d TQSL_IDENT = %q, missing expected config/dupes fields (%s)", i, gf.value, allow)
 				}
 			case "CERTIFICATE":
 				// Dynamic per-run certificate bytes; parsed and checked by parseRecordCerts.

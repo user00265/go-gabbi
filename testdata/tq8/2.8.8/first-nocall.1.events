@@ -1,0 +1,6 @@
+REC IDENT
+ERR 4	Invalid contact - QSO does not specify a Callsign	Invalid contact - QSO does not specify a Callsign
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
