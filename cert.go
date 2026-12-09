@@ -291,7 +291,7 @@ func LoadPKCS12(data []byte, password string) (Credential, []*x509.Certificate, 
 	return cred, chain, nil
 }
 
-// Error messages go-pkcs12 v0.7.4 builds with errors.New rather than
+// Error messages go-pkcs12 v0.8.0 builds with errors.New rather than
 // exporting as sentinels (pkcs12.go:494, 497, 571). They can only be matched
 // by text, so recheck them whenever go-pkcs12 is upgraded.
 const (

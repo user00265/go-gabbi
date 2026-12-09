@@ -304,7 +304,7 @@ func fieldValue(t testing.TB, fields []requestField, name string) string {
 func TestBuildRequestLayoutNew(t *testing.T) {
 	f, _ := buildTestRequest(t, loadTestConfig(t, "config-11.35.xml"), sampleRequest())
 	// openssl_cert.cpp:627-656 and :700-717; REQUEST is checked separately.
-	want := []requestField{{"TQSL_IDENT", "Logger: 1.2, Lib: V2.8.7, Config: 11.35"}, {"TQSL_CRQ_NEW", ""}, {"TQSL_CRQ_PROVIDER", "American Radio Relay League"}, {"TQSL_CRQ_PROVIDER_UNIT", "Logbook of the World"}, {"TQSL_CRQ_EMAIL", "john@example.org"}, {"TQSL_CRQ_NAME", "John Q Public"}, {"TQSL_CRQ_ADDRESS1", "1 Main Street"}, {"TQSL_CRQ_ADDRESS2", ""}, {"TQSL_CRQ_CITY", "Doña Ana"}, {"TQSL_CRQ_STATE", "NM"}, {"TQSL_CRQ_POSTAL", "88001"}, {"TQSL_CRQ_COUNTRY", "USA"}, {"TQSL_CRQ_DXCC_ENTITY", "291"}, {"TQSL_CRQ_QSO_NOT_BEFORE", "2020-05-14"}, {"TQSL_CRQ_QSO_NOT_AFTER", "2029-03-19"}, {"TQSL_CRQ_REQUEST", fieldValue(t, f, "TQSL_CRQ_REQUEST")}, {"eor", ""}}
+	want := []requestField{{"TQSL_IDENT", "Logger: 1.2, Lib: V2.8.8, Config: 11.35"}, {"TQSL_CRQ_NEW", ""}, {"TQSL_CRQ_PROVIDER", "American Radio Relay League"}, {"TQSL_CRQ_PROVIDER_UNIT", "Logbook of the World"}, {"TQSL_CRQ_EMAIL", "john@example.org"}, {"TQSL_CRQ_NAME", "John Q Public"}, {"TQSL_CRQ_ADDRESS1", "1 Main Street"}, {"TQSL_CRQ_ADDRESS2", ""}, {"TQSL_CRQ_CITY", "Doña Ana"}, {"TQSL_CRQ_STATE", "NM"}, {"TQSL_CRQ_POSTAL", "88001"}, {"TQSL_CRQ_COUNTRY", "USA"}, {"TQSL_CRQ_DXCC_ENTITY", "291"}, {"TQSL_CRQ_QSO_NOT_BEFORE", "2020-05-14"}, {"TQSL_CRQ_QSO_NOT_AFTER", "2029-03-19"}, {"TQSL_CRQ_REQUEST", fieldValue(t, f, "TQSL_CRQ_REQUEST")}, {"eor", ""}}
 	if !reflect.DeepEqual(f, want) {
 		t.Fatalf("fields:\n%#v\nwant:\n%#v", f, want)
 	}

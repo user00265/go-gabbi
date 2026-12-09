@@ -245,7 +245,7 @@ func Pair(users []*x509.Certificate, key crypto.Signer) (Credential, error) {
 // the certificate. TrustedQSL needs the MAC and the shrouded key bag, and
 // uses the localKeyID to find the key's certificate. Pass the ARRL CA chain:
 // TrustedQSL verifies the certificate against it on import. Verified against
-// Debian TrustedQSL 2.8.7-1 for both empty and non-empty passwords.
+// TrustedQSL 2.8.7 and 2.8.8 for both empty and non-empty passwords.
 //
 // c must pass the [NewCredential] checks, or the error wraps the sentinel
 // NewCredential documents. The key must also be held in memory as an

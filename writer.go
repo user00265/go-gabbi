@@ -21,13 +21,13 @@ const (
 	// TQSL_IDENT ("Lib: V<version>"). Update this single constant when
 	// verifying against a newer release; upstream tarballs come from
 	// https://www.arrl.org/tqsl/tqsl-<version>.tar.gz.
-	tqslLibVersion = "2.8.7"
+	tqslLibVersion = "2.8.8"
 )
 
 // Ident names the program that wrote a GAbbI file. It fills the TQSL_IDENT
 // record at the top of the output, formatting the program version with a
 // leading "V" in .tq8 files and reporting the tested TrustedQSL library
-// version (for example, Lib: V2.8.7).
+// version (for example, Lib: V2.8.8).
 type Ident struct {
 	// Program is the program name, such as "MyLogger". Empty means
 	// "go-gabbi".
