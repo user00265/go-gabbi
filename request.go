@@ -46,10 +46,11 @@ type Request struct {
 
 // BuildRequest creates a .tq5 request and a fresh RSA-1024 private key. The
 // caller owns the key and can later pair it with the issued certificate.
-// No request is submitted. Validation errors wrap [ErrInvalidRequest]; an
-// renewal whose expiry date is at least 180 UTC calendar days ago also wraps
-// [ErrExpired]. TrustedQSL's separate status and supersession checks require
-// information this function does not have.
+// No request is submitted. Validation errors wrap [ErrInvalidRequest]. An
+// invalid ident also wraps [ErrInvalidIdent], and a renewal whose expiry
+// date is at least 180 UTC calendar days ago also wraps [ErrExpired].
+// TrustedQSL's separate status and supersession checks require information
+// this function does not have.
 // Request dates must fall within the selected DXCC entity's validity dates.
 // An open end is replaced by the entity's end date when it has one. Entity
 // NONE (DXCC 0) requires a signed request.
@@ -61,6 +62,9 @@ type Request struct {
 func BuildRequest(cfg *Config, req Request, id Ident, random io.Reader) ([]byte, *rsa.PrivateKey, error) {
 	if cfg == nil || isNilRequestValue(random) {
 		return nil, nil, fmt.Errorf("%w: nil config or random reader", ErrInvalidRequest)
+	}
+	if err := checkIdent(id); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	var err error
 	req, err = validateRequest(cfg, req)

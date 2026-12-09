@@ -406,7 +406,7 @@ func TestSignDateFilter(t *testing.T) {
 	}
 }
 
-func TestSignOutOfRangeEmitsNothing(t *testing.T) {
+func TestSignOutOfRangeEmitsOnlyIdent(t *testing.T) {
 	cred := newTestCredential(t)
 	store := newMapStore()
 	bad := writerQSO("W1AW", 1)
@@ -417,14 +417,15 @@ func TestSignOutOfRangeEmitsNothing(t *testing.T) {
 	if !errors.Is(err, ErrNoQSOs) {
 		t.Fatalf("err = %v, want ErrNoQSOs", err)
 	}
-	if len(out) != 0 {
-		t.Errorf("wrote %d bytes for out-of-range QSOs", len(out))
-	}
+	// TrustedQSL returns the ident for the first record it reads
+	// (tqslconvert.cpp:1228-1229), before the date filter, as
+	// testdata/tq8/*/daterange-filter.1.events shows. Nothing follows it.
+	wantTypes(t, parseGAbbI(t, out), "TQSL_IDENT")
 	wantOutcomes(t, rep, OutOfRange, OutOfRange)
 	if len(store.calls) != 0 {
 		t.Errorf("store calls = %v, want none", store.calls)
 	}
-	// No record written: tqsl commits only when numrecs > 0
+	// No tCONTACT written: tqsl commits only when numrecs > 0
 	// (apps/tqsl.cpp:2730-2779) and tqsl_endConverter rolls back
 	// (tqslconvert.cpp:542-545).
 	if rep.Commit {
@@ -452,6 +453,54 @@ func parkStation() Station {
 	return st
 }
 
+// TestSignFirstRecord pins the first-record rule beyond the first-* fixtures.
+// TrustedQSL returns the ident once it has read a record without a read
+// error, and that record skips band inference (tqslconvert.cpp:1210-1236).
+func TestSignFirstRecord(t *testing.T) {
+	cred := newTestCredential(t)
+	freqOnly := writerQSO("W1AW", 1)
+	freqOnly.Band = ""
+
+	t.Run("restart pass and caller value", func(t *testing.T) {
+		// Each Sign call starts a new converter, so the rule applies to a
+		// restart pass too. Normalize.FirstRecord from the caller is
+		// ignored.
+		for _, opt := range []SignOptions{
+			{Restart: true},
+			{Normalize: NormalizeOptions{FirstRecord: true}},
+		} {
+			_, rep, _ := runSign(t, []Credential{cred}, usStation(), []QSO{freqOnly, freqOnly}, opt)
+			wantOutcomes(t, rep, Failed, Signed)
+		}
+	})
+
+	t.Run("read errors come before the ident", func(t *testing.T) {
+		// A date TrustedQSL cannot parse fails while the record is read
+		// (tqslconvert.cpp:1012-1016, 1212-1218), before the required
+		// fields, so it is reported even without a CALL, and the next
+		// record takes the ident.
+		bad := writerQSO("", 1)
+		bad.Time = time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
+		out, rep, _ := runSign(t, []Credential{cred}, usStation(), []QSO{bad}, SignOptions{})
+		wantOutcomes(t, rep, Failed)
+		var qe *QSOError
+		if !errors.As(rep.Results[0].Err, &qe) || qe.Detail != "Invalid date format" {
+			t.Errorf("Result.Err = %v, want Invalid date format", rep.Results[0].Err)
+		}
+		if len(out) != 0 {
+			t.Errorf("wrote %d bytes, want none before the ident", len(out))
+		}
+	})
+
+	t.Run("ident written for a failed first record", func(t *testing.T) {
+		// tqslconvert.cpp:1228-1229 returns the ident before the CALL
+		// check at 1343, as testdata/tq8/*/first-nocall.1.events shows.
+		out, rep, _ := runSign(t, []Credential{cred}, usStation(), []QSO{writerQSO("", 1)}, SignOptions{})
+		wantOutcomes(t, rep, Failed)
+		wantTypes(t, parseGAbbI(t, out), "TQSL_IDENT")
+	})
+}
+
 func TestSignDupes(t *testing.T) {
 	cred := newTestCredential(t)
 	serial := strings.ToUpper(hex.EncodeToString(cred.Cert.X509.SerialNumber.Bytes()))
@@ -461,6 +510,12 @@ func TestSignDupes(t *testing.T) {
 	get := func(k string) string { return "get " + k }
 	put := func(k, v string) string { return "put " + k + "=" + v }
 	del := func(k string) string { return "del " + k }
+	// The outcomes below follow TrustedQSL (tqslconvert.cpp:1842-1966). The
+	// store calls and contents are go-gabbi's own on the update and legacy
+	// paths (owner decision 1, see DupeStore): there TrustedQSL's delete
+	// fails (513, ignored at 1853 and 1941) and its insert is INSERT OR
+	// IGNORE (484), so it never changes a row.
+	// TestSignDupeStoreAgainstTrustedQSL shows both side by side.
 	for _, tt := range []struct {
 		name      string
 		st        Station
@@ -480,9 +535,10 @@ func TestSignDupes(t *testing.T) {
 		},
 		{
 			// The station gained US_PARK: the loop over the old fields
-			// finds no change (1917-1933), so the old entry is deleted
-			// and the QSO is new (1940-1941, 1955-1966).
-			name: "c station gains a field", st: parkStation(),
+			// finds no change (1917-1933), so the QSO is signed again
+			// (1940-1941, 1955-1966). go-gabbi replaces the row;
+			// TrustedQSL keeps the old one (dupe-gained fixture).
+			name: "c station gains a field, go-gabbi replaces the row", st: parkStation(),
 			seed:      map[string]string{testKey1: testDetails},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetailsPark},
@@ -513,16 +569,20 @@ func TestSignDupes(t *testing.T) {
 			// The station lost US_PARK. Only old fields are looked up in
 			// the new list (1917-1930), and a missing one is not a
 			// change, so the QSO is signed again (knowledge.md §6).
-			name: "f station loses a field", st: usStation(),
+			// go-gabbi replaces the row; TrustedQSL keeps the old one
+			// (dupe-lost fixture).
+			name: "f station loses a field, go-gabbi replaces the row", st: usStation(),
 			seed:      map[string]string{testKey1: testDetailsPark},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetails},
 			wantCalls: []string{get(legacy), get(testKey1), del(testKey1), put(testKey1, testDetails)},
 		},
 		{
-			// Legacy key found: duplicate, legacy deleted, current key
-			// put, and no details reported (1842-1868).
-			name: "g legacy key", st: usStation(),
+			// Legacy key found: duplicate with no details reported
+			// (1842-1868). go-gabbi deletes the legacy key and replaces
+			// the current one; TrustedQSL keeps the legacy row and adds
+			// the current key only if it is absent (dupe-legacy fixture).
+			name: "g legacy key, go-gabbi removes it", st: usStation(),
 			seed:      map[string]string{legacy: "whatever"},
 			want:      Duplicate,
 			wantStore: map[string]string{testKey1: testDetails},
@@ -530,8 +590,9 @@ func TestSignDupes(t *testing.T) {
 		},
 		{
 			// An old entry that is only "NAME:" never counts as changed
-			// (key != oldstn[i], 1925).
-			name: "old field empty", st: usStation(),
+			// (key != oldstn[i], 1925), so the QSO is signed again.
+			// go-gabbi replaces the row; TrustedQSL keeps it.
+			name: "old field empty, go-gabbi replaces the row", st: usStation(),
 			seed:      map[string]string{testKey1: "CQZ: , GRIDSQUARE: EM10dh, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetails},
@@ -540,8 +601,8 @@ func TestSignDupes(t *testing.T) {
 		{
 			// Spaces are stripped before comparing (1897-1909), so a
 			// spacing-only difference is not a change and the QSO is
-			// signed again.
-			name: "spacing only", st: usStation(),
+			// signed again. go-gabbi replaces the row; TrustedQSL keeps it.
+			name: "spacing only, go-gabbi replaces the row", st: usStation(),
 			seed:      map[string]string{testKey1: "CQZ:4,GRIDSQUARE:EM10dh,ITUZ:7,US_COUNTY:Travis,US_STATE:TX"},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetails},
@@ -690,8 +751,8 @@ func TestSignCompliant(t *testing.T) {
 func TestSignCompliantNothingSigned(t *testing.T) {
 	// Everything a duplicate: tqsl exits 8 (apps/tqsl.cpp:2642-2643). With
 	// no record written it never commits (2730-2779) and
-	// tqsl_endConverter rolls back (tqslconvert.cpp:542-545), so even the
-	// legacy-key migration below is undone.
+	// tqsl_endConverter rolls back (tqslconvert.cpp:542-545), so even
+	// go-gabbi's legacy-key migration below is undone.
 	cred := newTestCredential(t)
 	store := newMapStore()
 	store.m[testLegacyKey(cred)] = "x"
@@ -703,13 +764,17 @@ func TestSignCompliantNothingSigned(t *testing.T) {
 	if rep.Duplicates != 1 || rep.Commit {
 		t.Errorf("report = %+v, want 1 duplicate and no Commit", rep)
 	}
-	// The legacy entry was migrated in the store (tqslconvert.cpp:1853-1856),
-	// for the caller to roll back.
+	// go-gabbi migrated the legacy entry inside the transaction, for the
+	// caller to roll back. TrustedQSL would have kept the legacy row and
+	// added the current key (tqslconvert.cpp:484, 513, 1853-1856).
 	if !mapsEqual(store.m, map[string]string{testKey1: testDetails}) {
 		t.Errorf("store = %v", store.m)
 	}
 }
 
+// TestSignCallerRollbackRestoresLegacyKey: go-gabbi removes the legacy key
+// inside the transaction (TrustedQSL never does, tqslconvert.cpp:513,
+// 1853), so a caller that rolls back when Commit is false keeps it.
 func TestSignCallerRollbackRestoresLegacyKey(t *testing.T) {
 	cred := newTestCredential(t)
 	legacy := testLegacyKey(cred)
@@ -907,10 +972,12 @@ func TestSignEmpty(t *testing.T) {
 var errTestStore = errors.New("test store failure")
 
 func TestSignStoreError(t *testing.T) {
-	// A store error stops the run and rolls back under every Action,
-	// Delete included. This deliberately differs from tqsl, which under
-	// compliant and all skips the QSO and goes on (apps/tqsl.cpp:2491-2524)
-	// and ignores failed deletes (tqslconvert.cpp:1853, 1941).
+	// A store error stops the run and rolls back under every Action. This
+	// deliberately differs from tqsl, which under compliant and all skips
+	// the QSO and goes on (apps/tqsl.cpp:2491-2524). The delete case is
+	// go-gabbi's own: TrustedQSL's delete always fails and is ignored
+	// (tqslconvert.cpp:513, 1853, 1941), while go-gabbi's Delete on the
+	// update path is real (owner decision 1) and its error stops the run.
 	cred := newTestCredential(t)
 	for _, tt := range []struct {
 		name string
@@ -919,7 +986,7 @@ func TestSignStoreError(t *testing.T) {
 	}{
 		{"get", func(s *mapStore) { s.getErr = errTestStore }, usStation()},
 		{"put", func(s *mapStore) { s.putErr = errTestStore }, usStation()},
-		{"delete", func(s *mapStore) { s.m[testKey1] = testDetails; s.delErr = errTestStore }, parkStation()},
+		{"delete on go-gabbi's update path", func(s *mapStore) { s.m[testKey1] = testDetails; s.delErr = errTestStore }, parkStation()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newMapStore()
@@ -1114,4 +1181,56 @@ func TestSignModeRemappingRetainsSubmode(t *testing.T) {
 		}
 	}
 	t.Fatal("no contact")
+}
+
+// TestSignDeferredStationSameCert: after a QSO fails the mode mapping that
+// follows a new tCERT, need_station_rec stays set (tqslconvert.cpp:1573), so
+// the next QSO on that certificate gets a tSTATION even though the station
+// is unchanged (1813-1816). testdata/tq8/*/deferred-station covers the
+// same rule across a certificate switch.
+func TestSignDeferredStationSameCert(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	cfg.adifMap["CW"] = "SSB"
+	cfg.adifMap["SSB"] = "BOGUS"
+	fa, fb := defaultTestCertFields(), defaultTestCertFields()
+	fa.QSONotBefore, fa.QSONotAfter = "2020-01-01", "2025-12-31"
+	fb.QSONotBefore, fb.QSONotAfter = "2026-01-01", "2035-12-31"
+	a, b := newTestCredentialWith(t, fa), newTestCredentialWith(t, fb)
+	q1, q2, q3 := dayQSO(2025, 11, 1), dayQSO(2026, 11, 1), dayQSO(2026, 11, 2)
+	q1.Mode, q2.Mode, q3.Mode = "FM", "CW", "FM"
+	var out bytes.Buffer
+	rep, err := Sign(context.Background(), &out, cfg, []Credential{a, b}, usStation(), slices.Values([]QSO{q1, q2, q3}), SignOptions{})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	wantOutcomes(t, rep, Signed, Failed, Signed)
+	rs := parseGAbbI(t, out.Bytes())
+	wantTypes(t, rs, "TQSL_IDENT", "tCERT", "tSTATION", "tCONTACT", "tCERT", "tSTATION", "tCONTACT")
+	if s, c := rs[5].uid(t, "STATION_UID"), rs[5].uid(t, "CERT_UID"); s != 2 || c != 2 {
+		t.Errorf("deferred tSTATION: STATION_UID %d, CERT_UID %d, want 2 and 2", s, c)
+	}
+	if s := rs[6].uid(t, "STATION_UID"); s != 2 {
+		t.Errorf("tCONTACT STATION_UID = %d, want 2", s)
+	}
+}
+
+// TestSignRejectsInvalidFilterDate: a filter date that is set but not a
+// real date is a caller error, reported before any QSO is read.
+func TestSignRejectsInvalidFilterDate(t *testing.T) {
+	cred := newTestCredential(t)
+	for _, opt := range []SignOptions{
+		{From: Date{2021, 13, 1}},
+		{To: Date{2021, time.February, 30}},
+		{From: Date{2021, time.January, 1}, To: Date{0, time.January, 1}},
+	} {
+		store := newMapStore()
+		opt.Dupes = store
+		out, rep, err := runSign(t, []Credential{cred}, usStation(), []QSO{writerQSO("W1AW", 1)}, opt)
+		if !errors.Is(err, ErrInvalidDate) {
+			t.Errorf("From %v, To %v: err = %v, want ErrInvalidDate", opt.From, opt.To, err)
+		}
+		if len(out) != 0 || rep.Commit || len(rep.Results) != 0 || len(store.calls) != 0 {
+			t.Errorf("From %v, To %v: wrote %d bytes, report %+v, store calls %v", opt.From, opt.To, len(out), rep, store.calls)
+		}
+	}
 }

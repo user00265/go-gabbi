@@ -2,6 +2,7 @@ package gabbi
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -720,6 +722,119 @@ func TestWriterNoIdentBeforeFirstQSO(t *testing.T) {
 	}
 }
 
+// TestWriterFirstRecordNoBandInference: exactly one QSO skips band
+// inference, the first that passes the read checks, whether or not it is
+// then written (tqslconvert.cpp:1210-1236). The cases follow the first-freq,
+// first-baddate and first-nocall fixtures. A rejected call writes nothing,
+// so the ident goes out with the first QSO written.
+func TestWriterFirstRecordNoBandInference(t *testing.T) {
+	cred := newTestCredential(t)
+	freqOnly := func(call string, day int) QSO {
+		q := writerQSO(call, day)
+		q.Band = ""
+		return q
+	}
+	badDate := freqOnly("W1AW", 1)
+	badDate.Time = time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
+	const noBand = "Invalid BAND ()"
+	for _, tt := range []struct {
+		name string
+		opt  NormalizeOptions
+		qsos []QSO
+		// want is the error Detail for each QSO, or "" when it is written.
+		want []string
+	}{
+		{"first-freq", NormalizeOptions{},
+			[]QSO{freqOnly("W1AW", 1), freqOnly("K1AA", 2), freqOnly("K1AB", 3)},
+			[]string{noBand, "", ""}},
+		{"caller FirstRecord ignored", NormalizeOptions{FirstRecord: true},
+			[]QSO{freqOnly("W1AW", 1), freqOnly("K1AA", 2), freqOnly("K1AB", 3)},
+			[]string{noBand, "", ""}},
+		{"first-baddate", NormalizeOptions{},
+			[]QSO{badDate, freqOnly("K1AA", 2), freqOnly("K1AB", 3)},
+			[]string{"Invalid date format", noBand, ""}},
+		{"first-nocall", NormalizeOptions{},
+			[]QSO{freqOnly("", 1), freqOnly("K1AA", 2)},
+			[]string{"Invalid contact - QSO does not specify a Callsign", ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			wr := NewWriter(&buf, loadTestConfig(t, "config-11.35.xml"), testIdent(), tt.opt)
+			var calls []string
+			for i, q := range tt.qsos {
+				before := buf.Len()
+				err := wr.WriteQSO(cred, usStation(), q)
+				if tt.want[i] == "" {
+					if err != nil {
+						t.Fatalf("QSO %d: %v", i, err)
+					}
+					calls = append(calls, q.Call)
+					continue
+				}
+				var qe *QSOError
+				if !errors.As(err, &qe) || qe.Detail != tt.want[i] {
+					t.Fatalf("QSO %d: err = %v, want %q", i, err, tt.want[i])
+				}
+				if buf.Len() != before {
+					t.Errorf("QSO %d: rejected call wrote %d bytes", i, buf.Len()-before)
+				}
+			}
+			rs := parseGAbbI(t, buf.Bytes())
+			want := []string{"TQSL_IDENT", "tCERT", "tSTATION"}
+			for range calls {
+				want = append(want, "tCONTACT")
+			}
+			wantTypes(t, rs, want...)
+			for j, call := range calls {
+				r := rs[3+j]
+				if c, _ := r.get("CALL"); c != call {
+					t.Errorf("tCONTACT %d: CALL = %q, want %q", j, c, call)
+				}
+				if b, _ := r.get("BAND"); b != "20M" {
+					t.Errorf("tCONTACT %d: BAND = %q, want 20M inferred", j, b)
+				}
+			}
+		})
+	}
+}
+
+// TestWriterMatchesSignFirstRecord: three FREQ-only QSOs give the same
+// outcomes, and with the same key the same bytes, through Sign and through
+// WriteQSO.
+func TestWriterMatchesSignFirstRecord(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	cred := newTestCredential(t)
+	var qsos []QSO
+	for i, call := range []string{"W1AW", "K1AA", "K1AB"} {
+		q := writerQSO(call, i+1)
+		q.Band = ""
+		qsos = append(qsos, q)
+	}
+	var signed bytes.Buffer
+	rep, err := Sign(context.Background(), &signed, cfg, []Credential{cred}, usStation(), slices.Values(qsos),
+		SignOptions{Action: Compliant, Ident: testIdent()})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	var signOut []bool
+	for _, r := range rep.Results {
+		signOut = append(signOut, r.Outcome == Signed)
+	}
+	var written bytes.Buffer
+	wr := NewWriter(&written, cfg, testIdent(), NormalizeOptions{})
+	var writeOut []bool
+	for _, q := range qsos {
+		writeOut = append(writeOut, wr.WriteQSO(cred, usStation(), q) == nil)
+	}
+	want := []bool{false, true, true}
+	if !slices.Equal(signOut, want) || !slices.Equal(writeOut, want) {
+		t.Fatalf("written per QSO: Sign %v, WriteQSO %v, want %v", signOut, writeOut, want)
+	}
+	if !bytes.Equal(signed.Bytes(), written.Bytes()) {
+		t.Errorf("outputs differ:\nSign:\n%s\nWriteQSO:\n%s", signed.Bytes(), written.Bytes())
+	}
+}
+
 // fakeSigner wraps a crypto.Signer and replaces its Sign result.
 type fakeSigner struct {
 	pub  crypto.PublicKey
@@ -1092,5 +1207,50 @@ func TestStationErrorField(t *testing.T) {
 	var se *stationError
 	if !errors.As(err, &se) || se.field != "US_STATE" {
 		t.Errorf("err = %#v, want *stationError for US_STATE", err)
+	}
+}
+
+// TestIdentRejectsControlAndMarkup: Program and Version go into the ident
+// as they are, so a control byte, a byte above 0x7E, or '<' or '>' could
+// fake a record for a reader that scans tags or lines (audit C-8).
+// TrustedQSL's program name is a constant (apps/tqsl.cpp:2090).
+func TestIdentRejectsControlAndMarkup(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	cred := newTestCredential(t)
+	try := func(id Ident) (wrote int, signErr, writeErr, requestErr error) {
+		var out bytes.Buffer
+		_, signErr = Sign(context.Background(), &out, cfg, []Credential{cred}, usStation(),
+			slices.Values([]QSO{writerQSO("W1AW", 1)}), SignOptions{Ident: id})
+		writeErr = NewWriter(&out, cfg, id, NormalizeOptions{}).WriteQSO(cred, usStation(), writerQSO("W1AW", 1))
+		_, _, requestErr = BuildRequest(cfg, sampleRequest(), id, rand.Reader)
+		return out.Len(), signErr, writeErr, requestErr
+	}
+	for _, id := range []Ident{
+		{Program: "x\n<Rec_Type:8>tCONTACT\n<eor>"},
+		{Program: "a<b"},
+		{Program: "a>b"},
+		{Program: "tab\there"},
+		{Program: "caf\u00e9"},
+		{Version: "1.0\x00"},
+		{Version: "1.0\x7f"},
+		{Version: "1.0\r"},
+	} {
+		wrote, signErr, writeErr, requestErr := try(id)
+		if !errors.Is(signErr, ErrInvalidIdent) {
+			t.Errorf("%#v: Sign err = %v, want ErrInvalidIdent", id, signErr)
+		}
+		if !errors.Is(writeErr, ErrInvalidIdent) {
+			t.Errorf("%#v: WriteQSO err = %v, want ErrInvalidIdent", id, writeErr)
+		}
+		if !errors.Is(requestErr, ErrInvalidIdent) || !errors.Is(requestErr, ErrInvalidRequest) {
+			t.Errorf("%#v: BuildRequest err = %v, want ErrInvalidIdent and ErrInvalidRequest", id, requestErr)
+		}
+		if wrote != 0 {
+			t.Errorf("%#v: wrote %d bytes", id, wrote)
+		}
+	}
+	// Printable ASCII, spaces included, is accepted.
+	if _, s, w, r := try(Ident{Program: "My Logger ~!", Version: "1.2-rc.1+build"}); s != nil || w != nil || r != nil {
+		t.Errorf("printable ident rejected: %v, %v, %v", s, w, r)
 	}
 }

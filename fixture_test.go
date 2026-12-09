@@ -276,14 +276,21 @@ func adifQSO(rec map[string]string) QSO {
 		PropMode: rec["PROP_MODE"],
 		SatName:  rec["SAT_NAME"],
 	}
-	tm := rec["TIME_ON"]
+	date, hasDate := rec["QSO_DATE"]
+	tm, hasTime := rec["TIME_ON"]
 	if len(tm) == 4 {
 		tm += "00"
 	}
-	if len(rec["QSO_DATE"]) == 8 && len(tm) == 6 {
-		if ts, err := time.Parse("20060102150405", rec["QSO_DATE"]+tm); err == nil {
-			q.Time = ts
-		}
+	_, dateErr := time.Parse("20060102", date)
+	_, timeErr := time.Parse("150405", tm)
+	switch {
+	case (hasDate && dateErr != nil) || (hasTime && timeErr != nil):
+		// TrustedQSL rejects a date or time it cannot parse while it reads
+		// the record (tqslconvert.cpp:1012-1023, 1212-1218). Year 0 is the
+		// only invalid date a QSO can carry.
+		q.Time = time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)
+	case hasDate && hasTime:
+		q.Time, _ = time.Parse("20060102150405", date+tm)
 	}
 	return q
 }
@@ -526,7 +533,7 @@ func TestReadADIFQSOs(t *testing.T) {
 			Call: "K1ABC", BandRX: "2M", FreqRX: "145.950", PropMode: "SAT", SatName: "AO-07", Mode: "FM",
 			Time: time.Date(2026, time.November, 2, 9, 15, 0, 0, time.UTC),
 		},
-		{Call: "N1BAD"},
+		{Call: "N1BAD", Time: time.Date(0, time.January, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("readADIFQSOs:\n got %+v\nwant %+v", got, want)

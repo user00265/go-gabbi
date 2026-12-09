@@ -49,6 +49,10 @@ var (
 	// ErrInvalidRequest means a certificate request has missing or invalid fields.
 	ErrInvalidRequest = errors.New("gabbi: invalid certificate request")
 
+	// ErrInvalidIdent means Ident.Program or Ident.Version holds a byte
+	// outside printable ASCII (0x20 to 0x7E), or '<' or '>'.
+	ErrInvalidIdent = errors.New("gabbi: invalid ident")
+
 	// ErrConfig means the TrustedQSL configuration could not be parsed or
 	// holds a structure this package cannot handle.
 	ErrConfig = errors.New("gabbi: invalid configuration")

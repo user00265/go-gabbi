@@ -37,6 +37,14 @@ type NormalizeOptions struct {
 	// SkipCallCheck accepts any callsign, like TrustedQSL's "allow bad
 	// callsigns" preference. Callsigns are still uppercased.
 	SkipCallCheck bool
+	// FirstRecord leaves a missing BAND and BAND_RX empty instead of
+	// inferring them from FREQ and FREQ_RX, so such a QSO fails with
+	// "Invalid BAND ()". TrustedQSL skips band inference for the record it
+	// is reading when it returns the TQSL_IDENT record
+	// (tqslconvert.cpp:1228-1236). [Sign] and [Writer] set FirstRecord for
+	// each QSO and ignore the value passed to them, so their callers need
+	// not set it.
+	FirstRecord bool
 }
 
 // NormalizeQSO checks q and returns it in the form TrustedQSL signs, as its
@@ -53,7 +61,8 @@ type NormalizeOptions struct {
 //     must then be an ADIF Number: an optional '-', digits and at most one
 //     '.', with at least one digit ("14.074", "5." and ".5" all qualify).
 //     A frequency that reads as 0 is cleared.
-//   - A missing BAND or BAND_RX is inferred from FREQ or FREQ_RX.
+//   - A missing BAND or BAND_RX is inferred from FREQ or FREQ_RX, unless
+//     FirstRecord is set.
 //   - The callsign must look like an amateur callsign, unless
 //     SkipCallCheck is set.
 //   - MODE and SUBMODE are mapped to one GAbbI mode, which must exist. The
@@ -122,10 +131,10 @@ func (c *Config) NormalizeQSO(q QSO, opt NormalizeOptions) (QSO, error) {
 	}
 
 	// Infer missing bands (tqslconvert.cpp:1233-1236).
-	if n.Band == "" {
+	if n.Band == "" && !opt.FirstRecord {
 		n.Band = c.inferBand(n.Freq)
 	}
-	if n.BandRX == "" {
+	if n.BandRX == "" && !opt.FirstRecord {
 		n.BandRX = c.inferBand(n.FreqRX)
 	}
 
@@ -178,24 +187,12 @@ func (c *Config) NormalizeQSO(q QSO, opt NormalizeOptions) (QSO, error) {
 }
 
 // precheckQSO runs the checks TrustedQSL makes before its date filter
-// (tqslconvert.cpp:1374-1388): the ADIF length limits, applied to the raw
-// value before trimming (adif.cpp:448-459), then the required fields
+// (tqslconvert.cpp:1374-1388): readCheckQSO, then the required fields
 // (tqslconvert.cpp:1343-1371). A QSO that passes has a valid date, so the
 // date filter can be applied to it before the remaining checks.
 func precheckQSO(q QSO) error {
-	for _, f := range [...]struct {
-		name, value string
-	}{
-		{"CALL", q.Call}, {"BAND", q.Band}, {"MODE", q.Mode}, {"SUBMODE", q.Submode},
-		{"FREQ", q.Freq}, {"FREQ_RX", q.FreqRX}, {"BAND_RX", q.BandRX},
-		{"SAT_NAME", q.SatName}, {"PROP_MODE", q.PropMode},
-	} {
-		if strings.ContainsRune(f.value, 0) {
-			return qsoErr(f.name, "field contains NUL byte")
-		}
-		if len(f.value) > adifMaxLen(f.name) {
-			return qsoErr(f.name, "ADIF field "+f.name+" data length overflow")
-		}
+	if err := readCheckQSO(q); err != nil {
+		return err
 	}
 	// FREQ counts as a band (tqslconvert.cpp:982,992), even one that reads
 	// as 0.
@@ -211,9 +208,34 @@ func precheckQSO(q QSO) error {
 	if q.Time.IsZero() {
 		return qsoErr("QSO_DATE", "Invalid contact - QSO does not specify a date")
 	}
-	// tqsl_isDateValid: year 1-9999 (tqsllib.cpp:777-797). Checked before
-	// truncating, so a time just before year 1 cannot round into it.
-	if y := q.Time.UTC().Year(); y < 1 || y > 9999 {
+	return nil
+}
+
+// readCheckQSO runs the checks TrustedQSL makes while it reads a record,
+// before its converter returns the TQSL_IDENT record
+// (tqslconvert.cpp:1210-1229): the ADIF length limits, applied to the raw
+// value before trimming (adif.cpp:448-459), and a date it cannot parse
+// (tqslconvert.cpp:1012-1016, tqsllib.cpp:988-989). NUL bytes are rejected
+// here too.
+func readCheckQSO(q QSO) error {
+	for _, f := range [...]struct {
+		name, value string
+	}{
+		{"CALL", q.Call}, {"BAND", q.Band}, {"MODE", q.Mode}, {"SUBMODE", q.Submode},
+		{"FREQ", q.Freq}, {"FREQ_RX", q.FreqRX}, {"BAND_RX", q.BandRX},
+		{"SAT_NAME", q.SatName}, {"PROP_MODE", q.PropMode},
+	} {
+		if strings.ContainsRune(f.value, 0) {
+			return qsoErr(f.name, "field contains NUL byte")
+		}
+		if len(f.value) > adifMaxLen(f.name) {
+			return qsoErr(f.name, "ADIF field "+f.name+" data length overflow")
+		}
+	}
+	// Year 1-9999 (tqsllib.cpp:988-989). Checked before truncating, so a
+	// time just before year 1 cannot round into it. A zero Time is a
+	// missing date, which precheckQSO reports.
+	if y := q.Time.UTC().Year(); !q.Time.IsZero() && (y < 1 || y > 9999) {
 		return qsoErr("QSO_DATE", "Invalid date format")
 	}
 	return nil

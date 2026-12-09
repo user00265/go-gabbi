@@ -21,11 +21,42 @@ import (
 // the audit finding that explains it. A later task deletes an entry when it
 // corrects the library.
 var tq8KnownGaps = map[string]string{
-	"station-grid-lower":  "A-1",
+	"station-grid-lower": "A-1",
+}
+
+// tq8StoreDifferences lists the cases whose duplicate store go-gabbi keeps
+// differently from TrustedQSL on purpose (owner decision 1, see DupeStore).
+// The golden test compares only their first run's records and outcomes.
+// TestSignDupeStoreAgainstTrustedQSL asserts their stores and later runs.
+var tq8StoreDifferences = map[string]string{
 	"dupe-gained":         "C-1",
 	"dupe-lost":           "C-1",
 	"dupe-legacy":         "C-2",
 	"dupe-legacy-current": "C-2",
+}
+
+// tq8Exception names one QSO of a case by its 0-based input index.
+type tq8Exception struct {
+	Case  string
+	Index int
+}
+
+// tq8Rejection is why go-gabbi rejects a QSO that TrustedQSL signs: the
+// GAbbI field its *QSOError must name, and the reason.
+type tq8Rejection struct {
+	Field, Reason string
+}
+
+// tq8Exceptions lists the QSOs that TrustedQSL signs and go-gabbi rejects.
+// The tests expect Failed with a *QSOError on the listed field for each, and
+// leave its tCONTACT out of the expected records. TestSignPolicyMatchesTrustedQSL
+// fails if an entry is never applied. No other QSO may be listed here.
+var tq8Exceptions = map[tq8Exception]tq8Rejection{
+	{"junk", 4}: {"FREQ", "pending Task 6: FREQ \".\" reads as 0 and TrustedQSL clears it (tqslconvert.cpp:991-995); go-gabbi rejects it as not an ADIF Number"},
+	{"junk", 5}: {"FREQ", "pending Task 6: FREQ \"abc\" reads as 0 and TrustedQSL clears it (tqslconvert.cpp:991-995); go-gabbi rejects it as not an ADIF Number"},
+	{"junk", 6}: {"FREQ", "permanent, ledger Ruling AR: FREQ \"+14.074\" is not an ADIF Number, and TrustedQSL would sign the raw text (tqslconvert.cpp:991-999)"},
+	{"junk", 10}: {"MODE", "permanent, audit B-2: a QSO cannot tell a blank MODE from an absent one, and TrustedQSL rejects an absent MODE " +
+		"(tqslconvert.cpp:984-987, 1409-1429)"},
 }
 
 // fixtureErrorCodes returns the codes of the QSO errors in events, leaving
@@ -44,7 +75,7 @@ func fixtureErrorCodes(events []fixtureEvent) []int {
 // TestSignTrustedQSLGolden signs each case's QSOs and compares the records
 // with what TrustedQSL wrote, for every fixture version. A case whose events
 // hold an error other than a duplicate is a policy question and belongs to
-// the policy test.
+// TestSignPolicyMatchesTrustedQSL.
 func TestSignTrustedQSLGolden(t *testing.T) {
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {
@@ -65,98 +96,375 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 					if id, ok := tq8KnownGaps[name]; ok {
 						t.Skipf("known gap %s", id)
 					}
-					goldenSignCase(t, version, c)
+					cs := newCaseSigner(t, version, c)
+					if _, ok := tq8StoreDifferences[name]; ok {
+						out, rep, err := cs.sign(t, 1)
+						cs.checkRun(t, 1, out, rep, err)
+						return
+					}
+					for n := 1; n <= len(c.Runs); n++ {
+						out, rep, err := cs.sign(t, n)
+						cs.checkRun(t, n, out, rep, err)
+						cs.checkStore(t, n)
+					}
 				})
 			}
 		})
 	}
 }
 
-// goldenSignCase runs the runs of c through Sign and compares each with the
-// fixture of the same number.
-func goldenSignCase(t *testing.T, version string, c tq8Case) {
-	cfg := loadTestConfig(t, "config-11.35.xml")
-	for _, m := range c.ModeMap {
-		cfg.adifMap[m[0]] = m[1]
-	}
-	creds := make([]Credential, len(c.Certs))
-	for i, f := range c.Certs {
-		creds[i] = newTestCredentialWith(t, f)
-	}
-	store := newMapStore()
-	for _, kv := range c.Seeds {
-		store.m[kv[0]] = kv[1]
-	}
-
-	for i, run := range c.Runs {
-		n := i + 1
-		events := readEvents(t, version, c.Name, n)
-		wantSigned, wantDupes := 0, 0
-		for _, e := range events {
-			switch {
-			case e.Rec == "tCONTACT":
-				wantSigned++
-			case e.Rec == "" && e.Code == 37:
-				wantDupes++
+// TestSignPolicyMatchesTrustedQSL signs cases with invalid, out-of-range,
+// date-filtered and duplicate QSOs and compares every QSO's outcome, the
+// records and the store with what TrustedQSL did. tq8Exceptions lists the
+// only QSOs allowed to differ, and each of its entries must be applied.
+func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			used := map[tq8Exception]bool{}
+			for _, name := range []string{
+				"first-freq", "first-baddate", "first-nocall", "junk", "daterange",
+				"daterange-filter", "restart", "dupe-same", "dupe-changed",
+			} {
+				t.Run(name, func(t *testing.T) {
+					c := loadTQ8Case(t, name)
+					cs := newCaseSigner(t, version, c)
+					cs.used = used
+					for n := 1; n <= len(c.Runs); n++ {
+						out, rep, err := cs.sign(t, n)
+						cs.checkRun(t, n, out, rep, err)
+						cs.checkStore(t, n)
+					}
+				})
 			}
-		}
-
-		before := maps.Clone(store.m)
-		var out bytes.Buffer
-		rep, err := Sign(context.Background(), &out, cfg, creds, c.Station, slices.Values(readADIFQSOs(t, run.ADIF)), SignOptions{
-			Action:  Compliant,
-			Dupes:   store,
-			From:    c.From,
-			To:      c.To,
-			Restart: run.AllowDupes,
-			Ident:   Ident{Program: "go-gabbi-fixture", Version: version},
+			for k, e := range tq8Exceptions {
+				if !used[k] {
+					t.Errorf("tq8Exceptions entry %+v (%s) matched no QSO of the cases this test runs", k, e.Reason)
+				}
+			}
 		})
-		if !run.Commit {
-			store.m = before
-		}
-		if wantDB := readDB(t, version, c.Name, n); !maps.Equal(store.m, wantDB) {
-			t.Errorf("run %d: duplicate store\n got %q\nwant %q", n, store.m, wantDB)
-		}
-		if wantSigned == 0 {
-			if !errors.Is(err, ErrNoQSOs) {
-				t.Fatalf("run %d: Sign error = %v, want ErrNoQSOs (fixture has no tCONTACT)", n, err)
-			}
-		} else if err != nil {
-			t.Fatalf("run %d: Sign error: %v (report %+v)", n, err, rep)
-		}
-		if rep.Signed != wantSigned || rep.Duplicates != wantDupes || rep.Failed != 0 || rep.OutOfRange != 0 {
-			t.Fatalf("run %d: report Signed=%d Duplicates=%d Failed=%d OutOfRange=%d, want %d signed and %d duplicates",
-				n, rep.Signed, rep.Duplicates, rep.Failed, rep.OutOfRange, wantSigned, wantDupes)
-		}
-		if rep.Commit != (wantSigned > 0) {
-			t.Errorf("run %d: report Commit = %t, want %t", n, rep.Commit, wantSigned > 0)
-		}
-
-		goldBytes := readTestdata(t, fmt.Sprintf("tq8/%s/%s.%d.gabbi", version, c.Name, n))
-		goldRecs := parseGAbbI(t, goldBytes)
-		goldCerts := verifyGoldenCerts(t, goldBytes, goldRecs)
-		if len(goldCerts) == 0 {
-			t.Fatalf("run %d: golden fixture has no tCERT records", n)
-		}
-		verifyContactSignatures(t, "golden", goldRecs, goldCerts)
-
-		gotRecs := parseGAbbI(t, out.Bytes())
-		compareGAbbIRecords(t, gotRecs, goldRecs)
-		gotCerts := parseRecordCerts(t, "go-gabbi", gotRecs)
-		if len(gotCerts) != len(goldCerts) {
-			t.Fatalf("run %d: go-gabbi emitted %d tCERT records, want %d", n, len(gotCerts), len(goldCerts))
-		}
-		for j := range goldCerts {
-			gc, wc := gotCerts[j], goldCerts[j]
-			if gc.Callsign != wc.Callsign || gc.DXCC != wc.DXCC ||
-				gc.QSONotBefore != wc.QSONotBefore || gc.QSONotAfter != wc.QSONotAfter {
-				t.Errorf("run %d: go-gabbi tCERT %d = (%s, DXCC %d, %s..%s), want (%s, DXCC %d, %s..%s)",
-					n, j+1, gc.Callsign, gc.DXCC, gc.QSONotBefore, gc.QSONotAfter,
-					wc.Callsign, wc.DXCC, wc.QSONotBefore, wc.QSONotAfter)
-			}
-		}
-		verifyContactSignatures(t, "go-gabbi", gotRecs, gotCerts)
 	}
+}
+
+// TestSignDupeStoreAgainstTrustedQSL shows, for each case and run in
+// tq8StoreDifferences, what TrustedQSL did (read from the fixture's .events
+// and .db) next to what go-gabbi does.
+//
+// TrustedQSL never changes or removes a stored row. Its delete statement,
+// "DELETE QSOs WHERE tContact = ?;", is not valid SQL
+// (tqslconvert.cpp:513), its callers ignore the failure (1853, 1941), and
+// its insert is INSERT OR IGNORE (484). So a QSO whose station only gained
+// or lost a field is signed again on every run, and a legacy row stays.
+// go-gabbi deletes and replaces, as the comment at tqslconvert.cpp:1940
+// says was intended: owner decision 1, documented on DupeStore.
+func TestSignDupeStoreAgainstTrustedQSL(t *testing.T) {
+	const (
+		key    = "KF0TST20MW1AW14.250CW2026-11-0115:30:00Z"
+		keyNew = "KF0TST20MK1NEW14.250CW2026-11-0215:30:00Z"
+		legacy = "4EM10DHNA-0017TRAVISTX20MW1AW14.250CW2026-11-0115:30:00Z3039"
+	)
+	S, D := Signed, Duplicate
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			// The details TrustedQSL stores for the station with IOTA, and
+			// for the station without it.
+			withIOTA := readDB(t, version, "dupe-same", 1)[key]
+			noIOTA := readDB(t, version, "dupe-gained-seed", 1)[key]
+			if withIOTA == "" || noIOTA == "" || withIOTA == noIOTA {
+				t.Fatalf("fixture details: with IOTA %q, without %q", withIOTA, noIOTA)
+			}
+			for _, tt := range []struct {
+				name string
+				// tqsl is TrustedQSL's outcomes per run; its .db holds
+				// tqslDB after every run.
+				tqsl   [][]Outcome
+				tqslDB map[string]string
+				// gabbi is go-gabbi's outcomes per run; its store holds
+				// gabbiStore after every run.
+				gabbi      [][]Outcome
+				gabbiStore map[string]string
+			}{
+				{
+					// The station gained IOTA. TrustedQSL keeps the old row
+					// and signs every time. go-gabbi stores the new details,
+					// so the repeat is a duplicate.
+					name:       "dupe-gained",
+					tqsl:       [][]Outcome{{S}, {S}, {S}},
+					tqslDB:     map[string]string{key: noIOTA},
+					gabbi:      [][]Outcome{{S}, {D}, {D}},
+					gabbiStore: map[string]string{key: withIOTA},
+				},
+				{
+					// The station lost IOTA: the same, the other way round.
+					name:       "dupe-lost",
+					tqsl:       [][]Outcome{{S}, {S}},
+					tqslDB:     map[string]string{key: withIOTA},
+					gabbi:      [][]Outcome{{S}, {D}},
+					gabbiStore: map[string]string{key: noIOTA},
+				},
+				{
+					// A legacy hit is a duplicate in both. TrustedQSL keeps
+					// the legacy row and adds the current key; go-gabbi
+					// removes the legacy row.
+					name:       "dupe-legacy",
+					tqsl:       [][]Outcome{{D, S}},
+					tqslDB:     map[string]string{legacy: "1", key: withIOTA, keyNew: withIOTA},
+					gabbi:      [][]Outcome{{D, S}},
+					gabbiStore: map[string]string{key: withIOTA, keyNew: withIOTA},
+				},
+				{
+					// Legacy and current keys both stored. TrustedQSL's
+					// INSERT OR IGNORE leaves the current row's old grid;
+					// go-gabbi removes the legacy row and replaces the
+					// current one. Run 2 is a duplicate in both: TrustedQSL
+					// through the legacy key, go-gabbi through the current
+					// key with the same details.
+					name:       "dupe-legacy-current",
+					tqsl:       [][]Outcome{{D}, {D}},
+					tqslDB:     map[string]string{legacy: "1", key: strings.Replace(withIOTA, "EM10DH", "EM11DH", 1)},
+					gabbi:      [][]Outcome{{D}, {D}},
+					gabbiStore: map[string]string{key: withIOTA},
+				},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					if _, ok := tq8StoreDifferences[tt.name]; !ok {
+						t.Fatalf("%s is not in tq8StoreDifferences", tt.name)
+					}
+					c := loadTQ8Case(t, tt.name)
+					if len(c.Runs) != len(tt.tqsl) {
+						t.Fatalf("case has %d runs, table %d", len(c.Runs), len(tt.tqsl))
+					}
+					cs := newCaseSigner(t, version, c)
+					for i := range c.Runs {
+						n := i + 1
+						var tqsl []Outcome
+						for _, o := range fixtureOutcomes(readEvents(t, version, c.Name, n)) {
+							tqsl = append(tqsl, o.Outcome)
+						}
+						if !slices.Equal(tqsl, tt.tqsl[i]) {
+							t.Errorf("run %d: TrustedQSL outcomes %v, table says %v", n, tqsl, tt.tqsl[i])
+						}
+						if db := readDB(t, version, c.Name, n); !maps.Equal(db, tt.tqslDB) {
+							t.Errorf("run %d: TrustedQSL .db %q, table says %q", n, db, tt.tqslDB)
+						}
+
+						_, rep, err := cs.sign(t, n)
+						var gabbi []Outcome
+						for _, r := range rep.Results {
+							gabbi = append(gabbi, r.Outcome)
+						}
+						if !slices.Equal(gabbi, tt.gabbi[i]) {
+							t.Errorf("run %d: go-gabbi outcomes %v, want %v", n, gabbi, tt.gabbi[i])
+						}
+						if slices.Contains(tt.gabbi[i], Signed) {
+							if err != nil || !rep.Commit {
+								t.Errorf("run %d: Sign = %v, Commit %t, want nil and Commit", n, err, rep.Commit)
+							}
+						} else if !errors.Is(err, ErrNoQSOs) || rep.Commit {
+							t.Errorf("run %d: Sign = %v, Commit %t, want ErrNoQSOs and no Commit", n, err, rep.Commit)
+						}
+						if !maps.Equal(cs.store.m, tt.gabbiStore) {
+							t.Errorf("run %d: go-gabbi store %q, want %q", n, cs.store.m, tt.gabbiStore)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestSignDeferredStationMatchesTrustedQSL: a chained mode map whose second
+// step fails. TrustedQSL returns the tCERT, fails the repeated mode mapping,
+// and owes the tSTATION to the next QSO, where it carries that QSO's
+// CERT_UID (tqslconvert.cpp:1571-1576, 1408-1437, 1813-1816; audit C-4).
+func TestSignDeferredStationMatchesTrustedQSL(t *testing.T) {
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			cs := newCaseSigner(t, version, loadTQ8Case(t, "deferred-station"))
+			out, rep, err := cs.sign(t, 1)
+			cs.checkRun(t, 1, out, rep, err)
+			cs.checkStore(t, 1)
+		})
+	}
+}
+
+// caseSigner signs the runs of one case in order. The duplicate store
+// carries over from run to run, as in the harness.
+type caseSigner struct {
+	version string
+	c       tq8Case
+	cfg     *Config
+	creds   []Credential
+	store   *mapStore
+	// used, when set, records the tq8Exceptions entries checkRun applies.
+	used map[tq8Exception]bool
+}
+
+func newCaseSigner(t *testing.T, version string, c tq8Case) *caseSigner {
+	t.Helper()
+	cs := &caseSigner{version: version, c: c, cfg: loadTestConfig(t, "config-11.35.xml"), store: newMapStore()}
+	for _, m := range c.ModeMap {
+		cs.cfg.adifMap[m[0]] = m[1]
+	}
+	for _, f := range c.Certs {
+		cs.creds = append(cs.creds, newTestCredentialWith(t, f))
+	}
+	for _, kv := range c.Seeds {
+		cs.store.m[kv[0]] = kv[1]
+	}
+	return cs
+}
+
+// sign signs run n (from 1) with Compliant. The store is rolled back when
+// the case does not commit the run.
+func (cs *caseSigner) sign(t *testing.T, n int) ([]byte, Report, error) {
+	t.Helper()
+	run := cs.c.Runs[n-1]
+	before := maps.Clone(cs.store.m)
+	var out bytes.Buffer
+	rep, err := Sign(context.Background(), &out, cs.cfg, cs.creds, cs.c.Station, slices.Values(readADIFQSOs(t, run.ADIF)), SignOptions{
+		Action:  Compliant,
+		Dupes:   cs.store,
+		From:    cs.c.From,
+		To:      cs.c.To,
+		Restart: run.AllowDupes,
+		Ident:   Ident{Program: "go-gabbi-fixture", Version: cs.version},
+	})
+	if !run.Commit {
+		cs.store.m = before
+	}
+	return out.Bytes(), rep, err
+}
+
+// checkStore compares the store with run n's .db.
+func (cs *caseSigner) checkStore(t *testing.T, n int) {
+	t.Helper()
+	if want := readDB(t, cs.version, cs.c.Name, n); !maps.Equal(cs.store.m, want) {
+		t.Errorf("run %d: duplicate store\n got %q\nwant %q", n, cs.store.m, want)
+	}
+}
+
+// fixtureOutcome is what TrustedQSL did with one QSO.
+type fixtureOutcome struct {
+	Outcome Outcome
+	Event   fixtureEvent
+	// Record is the index of the QSO's tCONTACT in the .gabbi file, or -1.
+	Record int
+}
+
+// fixtureOutcomes returns one outcome per input QSO, in input order. Each
+// QSO gives exactly one REC tCONTACT or one ERR; ERR 23 is the harness
+// loading a key and is skipped. ERR 37 is Duplicate, ERR 36 (the date
+// filter) is OutOfRange, and any other ERR is Failed.
+func fixtureOutcomes(events []fixtureEvent) []fixtureOutcome {
+	var out []fixtureOutcome
+	records := 0
+	for _, e := range events {
+		switch {
+		case e.Rec == "tCONTACT":
+			out = append(out, fixtureOutcome{Outcome: Signed, Event: e, Record: records})
+		case e.Rec != "":
+		case e.Code == 23:
+		case e.Code == 37:
+			out = append(out, fixtureOutcome{Outcome: Duplicate, Event: e, Record: -1})
+		case e.Code == 36:
+			out = append(out, fixtureOutcome{Outcome: OutOfRange, Event: e, Record: -1})
+		default:
+			out = append(out, fixtureOutcome{Outcome: Failed, Event: e, Record: -1})
+		}
+		if e.Rec != "" {
+			records++
+		}
+	}
+	return out
+}
+
+// checkRun compares the result of signing run n with the fixture: each QSO's
+// outcome, the Sign error, Commit and the records. A QSO in tq8Exceptions
+// must be Failed, and its tCONTACT is left out of the expected records.
+func (cs *caseSigner) checkRun(t *testing.T, n int, out []byte, rep Report, err error) {
+	t.Helper()
+	want := fixtureOutcomes(readEvents(t, cs.version, cs.c.Name, n))
+	var drop []int
+	for i := range want {
+		key := tq8Exception{cs.c.Name, i}
+		e, ok := tq8Exceptions[key]
+		if !ok {
+			continue
+		}
+		if cs.used != nil {
+			cs.used[key] = true
+		}
+		if want[i].Outcome != Signed {
+			t.Fatalf("run %d: exception for QSO %d, which TrustedQSL does not sign (%s)", n, i, e.Reason)
+		}
+		if i < len(rep.Results) {
+			var qe *QSOError
+			if !errors.As(rep.Results[i].Err, &qe) || qe.Field != e.Field {
+				t.Errorf("run %d: excepted QSO %d: Err = %v, want a *QSOError on %s (%s)", n, i, rep.Results[i].Err, e.Field, e.Reason)
+			}
+		}
+		drop = append(drop, want[i].Record)
+		want[i] = fixtureOutcome{Outcome: Failed, Record: -1}
+		t.Logf("run %d: QSO %d expected to fail: %s", n, i, e.Reason)
+	}
+	if len(rep.Results) != len(want) {
+		t.Fatalf("run %d: %d results, want %d (%+v)", n, len(rep.Results), len(want), rep.Results)
+	}
+	counts := map[Outcome]int{}
+	for i, w := range want {
+		r := rep.Results[i]
+		counts[w.Outcome]++
+		if r.Index != i || r.Outcome != w.Outcome {
+			t.Errorf("run %d: Results[%d] = index %d, %v (%v), want %v (TrustedQSL %+v)", n, i, r.Index, r.Outcome, r.Err, w.Outcome, w.Event)
+		}
+		if w.Event.Code == 29 && !errors.Is(r.Err, ErrDateRange) {
+			t.Errorf("run %d: Results[%d].Err = %v, want ErrDateRange for TrustedQSL error 29", n, i, r.Err)
+		}
+	}
+	if rep.Signed != counts[Signed] || rep.Duplicates != counts[Duplicate] || rep.OutOfRange != counts[OutOfRange] || rep.Failed != counts[Failed] {
+		t.Errorf("run %d: report counts %+v, want %v", n, rep, counts)
+	}
+	if counts[Signed] == 0 {
+		if !errors.Is(err, ErrNoQSOs) {
+			t.Fatalf("run %d: Sign error = %v, want ErrNoQSOs (nothing signed)", n, err)
+		}
+	} else if err != nil {
+		t.Fatalf("run %d: Sign error: %v (report %+v)", n, err, rep)
+	}
+	if rep.Commit != (counts[Signed] > 0) {
+		t.Errorf("run %d: report Commit = %t, want %t", n, rep.Commit, counts[Signed] > 0)
+	}
+
+	goldBytes := readTestdata(t, fmt.Sprintf("tq8/%s/%s.%d.gabbi", cs.version, cs.c.Name, n))
+	goldRecs := parseGAbbI(t, goldBytes)
+	goldCerts := verifyGoldenCerts(t, goldBytes, goldRecs)
+	if len(goldCerts) == 0 {
+		t.Fatalf("run %d: golden fixture has no tCERT records", n)
+	}
+	verifyContactSignatures(t, "golden", goldRecs, goldCerts)
+	var wantRecs []gRecord
+	for i, r := range goldRecs {
+		if !slices.Contains(drop, i) {
+			wantRecs = append(wantRecs, r)
+		}
+	}
+
+	gotRecs := parseGAbbI(t, out)
+	compareGAbbIRecords(t, gotRecs, wantRecs)
+	gotCerts := parseRecordCerts(t, "go-gabbi", gotRecs)
+	if len(gotCerts) != len(goldCerts) {
+		t.Fatalf("run %d: go-gabbi emitted %d tCERT records, want %d", n, len(gotCerts), len(goldCerts))
+	}
+	for j := range goldCerts {
+		gc, wc := gotCerts[j], goldCerts[j]
+		if gc.Callsign != wc.Callsign || gc.DXCC != wc.DXCC ||
+			gc.QSONotBefore != wc.QSONotBefore || gc.QSONotAfter != wc.QSONotAfter {
+			t.Errorf("run %d: go-gabbi tCERT %d = (%s, DXCC %d, %s..%s), want (%s, DXCC %d, %s..%s)",
+				n, j+1, gc.Callsign, gc.DXCC, gc.QSONotBefore, gc.QSONotAfter,
+				wc.Callsign, wc.DXCC, wc.QSONotBefore, wc.QSONotAfter)
+		}
+	}
+	verifyContactSignatures(t, "go-gabbi", gotRecs, gotCerts)
 }
 
 // parseRecordCerts decodes every tCERT record's CERTIFICATE field into a

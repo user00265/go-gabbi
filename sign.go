@@ -29,8 +29,18 @@ const (
 // DupeStore holds the QSOs already signed, keyed by [DupeKey], with the
 // [StationDetails] they were signed with as the value. It mirrors the table
 // TrustedQSL keeps in uploaded.db (tqslconvert.cpp:765-782). Keys written by
-// older TrustedQSL versions have the [LegacyDupeKey] form; Sign migrates
-// them as it meets them.
+// older TrustedQSL versions have the [LegacyDupeKey] form.
+//
+// Sign deletes and replaces rows where TrustedQSL never changes one. When a
+// QSO's station only gained or lost a field, Sign signs it and replaces its
+// row, so the next run reports a duplicate. On a legacy key, Sign deletes
+// the legacy row and stores the current key, replacing any value there.
+// TrustedQSL's comment says it means to do the same
+// (tqslconvert.cpp:1940), but its delete is not valid SQL (513), its callers
+// ignore the failure (1853, 1941) and its insert is INSERT OR IGNORE (484).
+// TrustedQSL therefore signs such a QSO again on every run and keeps legacy
+// rows. A store shared with TrustedQSL's uploaded.db will see the
+// difference.
 //
 // The caller owns the transaction. Begin one before calling Sign and commit
 // it only when the [Report] says Commit; otherwise roll it back. Errors
@@ -144,17 +154,25 @@ type Report struct {
 // 1024 bits that matches the certificate. The first failure stops the run
 // with nothing written and Commit false; it wraps [ErrNoCertificate],
 // [ErrNoKey], [ErrUnsupportedKey] or [ErrCertMismatch]. An empty creds gives
-// ErrNoCertificate.
+// ErrNoCertificate. opt.Ident is checked as [Writer] checks it, and a
+// non-zero opt.From or opt.To that is not a real date gives an error
+// wrapping [ErrInvalidDate], both also with nothing written.
 //
 // Then, for each QSO, in order:
 //
-//  1. ADIF field lengths and required fields are checked
-//     (tqslconvert.cpp:268-285, 1343-1371).
-//  2. The date filter From and To is applied (tqslconvert.cpp:1374-1388). A
+//  1. NUL bytes, ADIF field lengths and a date outside years 1 to 9999
+//     are checked, the last two as TrustedQSL's reader checks them
+//     (adif.cpp:448-459, tqslconvert.cpp:1012-1016). TrustedQSL returns
+//     the TQSL_IDENT record once a record passes these checks
+//     (tqslconvert.cpp:1228-1229), so Sign writes the ident here if it
+//     has not yet. That QSO gets no band inference
+//     ([NormalizeOptions].FirstRecord), even if it then fails.
+//  2. The required fields are checked (tqslconvert.cpp:1343-1371).
+//  3. The date filter From and To is applied (tqslconvert.cpp:1374-1388). A
 //     QSO outside it is OutOfRange.
-//  3. The values are checked and normalized with [Config.NormalizeQSO]
+//  4. The values are checked and normalized with [Config.NormalizeQSO]
 //     (tqslconvert.cpp:1390-1490).
-//  4. A credential is chosen as find_matching_cert does
+//  5. A credential is chosen as find_matching_cert does
 //     (tqslconvert.cpp:571-599, called at 1537): the first one in creds
 //     whose certificate callsign equals st.Call ignoring case, whose DXCC
 //     entity equals st.DXCC and whose QSO date range holds the QSO date.
@@ -164,12 +182,16 @@ type Report struct {
 //     (openssl_cert.cpp:853-906, 991-1075). No match gives
 //     [ErrCertMismatch], or [ErrDateRange] when one matched all but the
 //     date.
-//  5. The QSO is signed. Any tCERT or tSTATION record it needs is written
+//  6. The QSO is signed. Any tCERT or tSTATION record it needs is written
 //     even if signing then fails or the QSO turns out to be a duplicate,
-//     as tqsl writes them before it signs.
-//  6. Unless Restart is set or Dupes is nil, the store is checked as
-//     tqslconvert.cpp:1820-1967 does it. A duplicate is not written.
-//  7. The tCONTACT record is written.
+//     as tqsl writes them before it signs. When the mode mapping that
+//     TrustedQSL repeats after returning a tCERT fails, only the tCERT is
+//     written and the tSTATION goes out with the next QSO
+//     (tqslconvert.cpp:1571-1576, 1813-1816).
+//  7. Unless Restart is set or Dupes is nil, the store is checked as
+//     tqslconvert.cpp:1820-1967 does it, with the differences in store
+//     writes that [DupeStore] describes. A duplicate is not written.
+//  8. The tCONTACT record is written.
 //
 // The Action then decides what happens next:
 //
@@ -198,18 +220,34 @@ type Report struct {
 //	8     nothing signed                  ErrNoQSOs: empty input, or every QSO was a
 //	                                      duplicate, out of range or bad
 //	9     some suppressed (compliant)     nil, with nonzero Report counts
-//	8/14  abort on a duplicate            *QSOError wrapping ErrDuplicate (which of 8 and
-//	                                      14 tqsl uses is settled by fixture)
+//	14    abort on a duplicate            *QSOError wrapping ErrDuplicate
+//	                                      (apps/tqsl.cpp:2565-2573)
 //	8     abort stopped on a bad QSO      *QSOError wrapping ErrInvalidQSO, ErrCertMismatch,
 //	                                      ErrDateRange, ErrInvalidStation, ...
 //	15    bad passphrase                  ErrPassword (from LoadPKCS12, before Sign)
 //	4, 5  failure outside per-QSO checks  ErrConfig (nil or bad configuration or writer),
+//	                                      ErrInvalidIdent, ErrInvalidDate (filter dates),
 //	                                      or a bad credential: ErrNoCertificate, ErrNoKey,
 //	                                      ErrUnsupportedKey, ErrCertMismatch (key not the
 //	                                      certificate's)
+//	4     no certificate for the station  reported per QSO; see below
 //	6, 7  file I/O                        the caller's writer or store error, wrapped
 //	1     cancelled                       ctx.Err(), such as context.Canceled
 //
+// When no certificate that is unexpired and not superseded has the
+// station's callsign and DXCC entity, the TrustedQSL application exits 4
+// before it reads the log (apps/tqsl.cpp:2165, 2227-2236). Sign makes no
+// such check up front. Each
+// QSO that reaches the certificate lookup fails with ErrCertMismatch, which
+// also wraps ErrExpired when only expired certificates matched. Under
+// Compliant and All, Sign then returns ErrNoQSOs; under Abort it returns
+// the *QSOError of the first failed QSO. A QSO whose date no matching
+// certificate covers fails with ErrDateRange instead, and TrustedQSL also
+// reports that per QSO (tqslconvert.cpp:1551-1554).
+//
+// Status 12, TrustedQSL's fallback for a status it cannot name
+// (apps/tqsl.cpp:208), and 13, a locked duplicate database (2262, 2272),
+// have no counterpart.
 // [ErrRestart] has no tqsl status of its own: tqsl restarts by itself.
 // Per-QSO problems that did not stop the run are in [Report.Results].
 // Under abort, tqsl ends a run stopped by a bad QSO with numrecs 0 and
@@ -218,8 +256,7 @@ type Report struct {
 // A DupeStore error always stops the run, with Commit false, under every
 // Action. This deliberately differs from tqsl, which under -a compliant
 // and -a all counts a database error as a skipped QSO and goes on
-// (apps/tqsl.cpp:2491-2524) and ignores failed deletes
-// (tqslconvert.cpp:1853, 1941). A caller-supplied store that fails part
+// (apps/tqsl.cpp:2491-2524). A caller-supplied store that fails part
 // way through leaves the duplicate state unknown, so go-gabbi does not
 // carry on.
 //
@@ -242,6 +279,17 @@ func Sign(ctx context.Context, w io.Writer, cfg *Config, creds []Credential, st 
 	for i, c := range creds {
 		if err := checkCredential(c.Cert, c.Signer); err != nil {
 			return rep, fmt.Errorf("gabbi: credential %d: %w", i, err)
+		}
+	}
+	if err := checkIdent(opt.Ident); err != nil {
+		return rep, err
+	}
+	for _, f := range [...]struct {
+		name string
+		d    Date
+	}{{"From", opt.From}, {"To", opt.To}} {
+		if !f.d.IsZero() && !f.d.valid() {
+			return rep, fmt.Errorf("%w: SignOptions.%s %s", ErrInvalidDate, f.name, f.d)
 		}
 	}
 	if qsos == nil {
@@ -324,6 +372,17 @@ func (s *signer) one(i int, q QSO) (r Result, fatal error) {
 		r.Outcome, r.Err = Failed, atIndex(i, err)
 		return r, nil
 	}
+	// TrustedQSL returns the ident once it has read a record without a
+	// read error, then checks that record, which gets no band inference
+	// (tqslconvert.cpp:1210-1236).
+	if err := readCheckQSO(q); err != nil {
+		return fail(err)
+	}
+	norm := s.opt.Normalize
+	norm.FirstRecord = s.wr.takeFirstRecord()
+	if err := s.wr.writeIdent(); err != nil {
+		return r, fmt.Errorf("gabbi: QSO %d: %w", i, err)
+	}
 	if err := precheckQSO(q); err != nil {
 		return fail(err)
 	}
@@ -338,7 +397,7 @@ func (s *signer) one(i int, q QSO) (r Result, fatal error) {
 	// The value checks (tqslconvert.cpp:1390-1490) come before the
 	// certificate lookup (1537). Pass the normalized QSO to the writer so
 	// it need not repeat normalization.
-	n, err := s.cfg.NormalizeQSO(q, s.opt.Normalize)
+	n, err := s.cfg.NormalizeQSO(q, norm)
 	if err != nil {
 		return fail(err)
 	}
@@ -402,7 +461,10 @@ func (s *signer) dupeCheck(p pending) (dupe bool, old *string, err error) {
 	key := DupeKey(p.Cert, s.cfg, p.QSO)
 	legacy := LegacyDupeKey(p.Cert, p.SignData)
 
-	// 1842-1868: the old-style key marks a duplicate and is migrated.
+	// 1842-1868: TrustedQSL counts a hit on the old-style key as a
+	// duplicate. Deleting that key and storing the current one is
+	// go-gabbi's choice (see DupeStore); TrustedQSL's delete and insert at
+	// 1853-1856 change nothing.
 	if _, found, err := store.Get(ctx, legacy); err != nil {
 		return false, nil, err
 	} else if found {
@@ -412,7 +474,7 @@ func (s *signer) dupeCheck(p pending) (dupe bool, old *string, err error) {
 		return true, nil, store.Put(ctx, key, p.StationDetails)
 	}
 
-	// 1881-1941.
+	// 1881-1937: the duplicate decision on the current key.
 	stored, found, err := store.Get(ctx, key)
 	if err != nil {
 		return false, nil, err
@@ -421,12 +483,15 @@ func (s *signer) dupeCheck(p pending) (dupe bool, old *string, err error) {
 		if strings.EqualFold(stored, p.StationDetails) || stationChanged(stored, p.StationDetails) {
 			return true, &stored, nil
 		}
-		// Fields were only added or removed: re-sign.
+		// Fields were only added or removed, so the QSO is signed again
+		// (1940). go-gabbi replaces the row; TrustedQSL's delete at 1941
+		// fails and its insert below is ignored (see DupeStore).
 		if err := store.Delete(ctx, key); err != nil {
 			return false, nil, err
 		}
 	}
-	// 1955-1966.
+	// 1955-1966: store the QSO. TrustedQSL's INSERT OR IGNORE (484) never
+	// replaces a row; Put here does.
 	return false, nil, store.Put(ctx, key, p.StationDetails)
 }
 

@@ -28,6 +28,11 @@ const (
 // record at the top of the output, formatting the program version with a
 // leading "V" in .tq8 files and reporting the tested TrustedQSL library
 // version (for example, Lib: V2.8.8).
+//
+// Program and Version must be printable ASCII (0x20 to 0x7E) without '<'
+// or '>', so they cannot break the record. Otherwise [Sign], the first
+// [Writer.WriteQSO] and [BuildRequest] return an error wrapping
+// [ErrInvalidIdent].
 type Ident struct {
 	// Program is the program name, such as "MyLogger". Empty means
 	// "go-gabbi".
@@ -94,6 +99,19 @@ func resolveIdent(id Ident) (program, version string) {
 	return program, version
 }
 
+// checkIdent returns an error wrapping ErrInvalidIdent when id.Program or
+// id.Version holds a byte outside 0x20 to 0x7E, or '<' or '>'.
+func checkIdent(id Ident) error {
+	for _, f := range [...]struct{ name, value string }{{"Program", id.Program}, {"Version", id.Version}} {
+		for i := 0; i < len(f.value); i++ {
+			if c := f.value[i]; c < 0x20 || c > 0x7E || c == '<' || c == '>' {
+				return fmt.Errorf("%w: %s has byte 0x%02X at offset %d", ErrInvalidIdent, f.name, c, i)
+			}
+		}
+	}
+	return nil
+}
+
 // identRecordMax is static char ident[512] in get_ident_rec
 // (tqslconvert.cpp:902, 916-917): the whole record holds at most 511 bytes.
 const identRecordMax = 511
@@ -158,11 +176,13 @@ type Writer struct {
 	opt NormalizeOptions
 
 	started     bool           // the ident has been written
+	firstTaken  bool           // a QSO has passed readCheckQSO
 	certUIDs    map[string]int // CERT_UID by certificate DER
 	curCert     string         // DER of the certificate in use
 	certUID     int            // CERT_UID of curCert
 	stationUID  int            // last STATION_UID written
 	lastStation []stationField // fields of the last tSTATION written
+	stationOwed bool           // a tCERT was written without its tSTATION
 	gen         uint64         // incremented on every commit
 }
 
@@ -179,7 +199,11 @@ func NewWriter(w io.Writer, cfg *Config, id Ident, opt NormalizeOptions) *Writer
 // c is first checked as [NewCredential] checks it, since a Credential may
 // also be built as a literal. The per-QSO checks then run in this order:
 //
-//  1. q is normalized with [Config.NormalizeQSO].
+//  1. q is normalized with [Config.NormalizeQSO]. The first QSO that has
+//     no NUL byte, passes the ADIF length limits and has a year from 1 to
+//     9999 gets no band inference (FirstRecord), even if it then fails, as
+//     in TrustedQSL (tqslconvert.cpp:1210-1236). A FREQ-only first QSO
+//     therefore fails with "Invalid BAND ()", and later ones are inferred.
 //  2. st is validated with [Config.ValidateStation]; the error wraps
 //     [ErrInvalidStation] and its Field names the station field.
 //  3. st.Call must equal the certificate callsign ignoring case, and st.DXCC
@@ -195,12 +219,17 @@ func NewWriter(w io.Writer, cfg *Config, id Ident, opt NormalizeOptions) *Writer
 //
 // Per-QSO errors are a [*QSOError] with Index -1. A missing certificate or
 // key gives an error wrapping [ErrNoCertificate] or [ErrNoKey]. A nil
-// Writer, configuration or io.Writer gives one wrapping [ErrConfig].
+// Writer, configuration or io.Writer gives one wrapping [ErrConfig], and an
+// invalid [Ident] one wrapping [ErrInvalidIdent].
 //
-// When any check fails, nothing is written and the Writer's state is
-// unchanged, so the caller may skip the QSO and go on. When the underlying
-// Write fails, the state is also unchanged, but the destination may hold
-// part of the records and should be discarded.
+// When any check fails, nothing is written, so the caller may skip the QSO
+// and go on. When the underlying Write fails, the destination may hold
+// part of the records and should be discarded. In both cases the Writer's
+// state is unchanged except for the first-record slot of step 1: a QSO
+// that passes the NUL, length and year checks uses it up, whether that QSO
+// is then rejected, written, or its Write fails. TrustedQSL likewise
+// returns the ident while that record is in hand and may then reject it.
+// The ident itself is written with the first QSO that succeeds.
 //
 // This is stricter than tqsl. TrustedQSL writes the tCERT and tSTATION
 // records as soon as its converter returns them (apps/tqsl.cpp:2338-2373),
@@ -248,10 +277,12 @@ type pending struct {
 	stationUID   int            // STATION_UID in use after commit
 	fields       []stationField // the station's tSTATION fields
 	newStation   bool           // a tSTATION is in the preamble
+	stationOwed  bool           // the tSTATION after a new tCERT was deferred
 }
 
 // prepare runs every check of WriteQSO, signs q and builds the records,
-// without writing anything or changing the Writer.
+// without writing anything. The only Writer state it changes is the
+// first-record slot (takeFirstRecord).
 //
 // When normalization or the station or certificate checks fail, it returns
 // a zero pending and the error. When those pass but building the sign data
@@ -277,12 +308,22 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 	if err := checkCredential(c.Cert, c.Signer); err != nil {
 		return pending{}, err
 	}
+	if !wr.started {
+		if err := checkIdent(wr.id); err != nil {
+			return pending{}, err
+		}
+	}
 	cert := c.Cert
 
 	n := q
 	if original == nil {
+		if err := readCheckQSO(q); err != nil {
+			return pending{}, err
+		}
+		opt := wr.opt
+		opt.FirstRecord = wr.takeFirstRecord()
 		var err error
-		n, err = wr.cfg.NormalizeQSO(q, wr.opt)
+		n, err = wr.cfg.NormalizeQSO(q, opt)
 		if err != nil {
 			return pending{}, err
 		}
@@ -321,7 +362,26 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 		p.identWritten = true
 		b.WriteString(identRecord(wr.id, wr.cfg) + "\n")
 	}
-	needStation := false
+	// tqsl_getConverterGABBI re-enters its mode mapping after returning
+	// each tCERT or tSTATION record (tqslconvert.cpp:1408-1429,
+	// 1562-1576, 1813-1816). Submode stays on its converter record.
+	var submode string
+	if original != nil {
+		submode = asciiUpper(trimC(original.Submode))
+	}
+	remap := func() error {
+		if original == nil {
+			return nil
+		}
+		if mode := wr.cfg.mapMode(n.Mode, submode); mode != "" {
+			n.Mode = mode
+		}
+		if !wr.cfg.hasMode(n.Mode) {
+			return qsoErr("MODE", "Invalid MODE ("+n.Mode+")")
+		}
+		return nil
+	}
+	needStation := wr.stationOwed
 	if p.certKey != wr.curCert {
 		// Switching certificates (tqslconvert.cpp:1562-1580).
 		if uid, seen := wr.certUIDs[p.certKey]; seen {
@@ -331,6 +391,13 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 			p.certUID = len(wr.certUIDs) + 1
 			needStation = true
 			b.WriteString(recCert(cert, p.certUID) + "\n")
+			if err := remap(); err != nil {
+				// need_station_rec stays set, so the tSTATION goes out
+				// with the next QSO (tqslconvert.cpp:1573, 1813-1816).
+				p.preamble = []byte(b.String())
+				p.stationOwed = true
+				return p, err
+			}
 		}
 	}
 	if needStation || !slices.Equal(fields, wr.lastStation) {
@@ -340,28 +407,12 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 		b.WriteString(recStation(fields, p.stationUID, p.certUID) + "\n")
 	}
 	p.preamble = []byte(b.String())
-	if original != nil {
-		// tqsl_getConverterGABBI re-enters its mode mapping after returning
-		// each tCERT or tSTATION record (tqslconvert.cpp:1408-1429,
-		// 1562-1576, 1813-1816). Submode stays on its converter record.
-		passes := 0
-		if p.newCert {
-			passes++
+	if p.newStation {
+		if err := remap(); err != nil {
+			return p, err
 		}
-		if p.newStation {
-			passes++
-		}
-		submode := asciiUpper(trimC(original.Submode))
-		for i := 0; i < passes; i++ {
-			if mode := wr.cfg.mapMode(n.Mode, submode); mode != "" {
-				n.Mode = mode
-			}
-			if !wr.cfg.hasMode(n.Mode) {
-				return p, qsoErr("MODE", "Invalid MODE ("+n.Mode+")")
-			}
-		}
-		p.QSO = n
 	}
+	p.QSO = n
 
 	// Signing happens in tqsl_getGABBItCONTACTData (tqslconvert.cpp:1820),
 	// after the preamble records have been returned.
@@ -433,14 +484,8 @@ func (wr *Writer) commit(p pending, withContact bool) error {
 	if withContact {
 		rec = append(slices.Clip(p.preamble), p.contact...)
 	}
-	if len(rec) > 0 {
-		n, err := wr.w.Write(rec)
-		if err == nil && n < len(rec) {
-			err = io.ErrShortWrite
-		}
-		if err != nil {
-			return fmt.Errorf("gabbi: write: %w", err)
-		}
+	if err := wr.write(rec); err != nil {
+		return err
 	}
 	if p.identWritten {
 		wr.started = true
@@ -454,6 +499,47 @@ func (wr *Writer) commit(p pending, withContact bool) error {
 		wr.stationUID = p.stationUID
 		wr.lastStation = p.fields
 	}
+	wr.stationOwed = p.stationOwed
+	wr.gen++
+	return nil
+}
+
+// write writes rec in one Write. An empty rec is not written.
+func (wr *Writer) write(rec []byte) error {
+	if len(rec) == 0 {
+		return nil
+	}
+	n, err := wr.w.Write(rec)
+	if err == nil && n < len(rec) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("gabbi: write: %w", err)
+	}
+	return nil
+}
+
+// takeFirstRecord reports whether a QSO that has just passed readCheckQSO
+// is the first to do so, and records that one has. TrustedQSL returns the
+// ident while that record is in hand, and the record then skips band
+// inference whether or not it is signed (tqslconvert.cpp:1210-1236).
+func (wr *Writer) takeFirstRecord() bool {
+	first := !wr.firstTaken
+	wr.firstTaken = true
+	return first
+}
+
+// writeIdent writes the TQSL_IDENT record unless it has been written. Sign
+// calls it for the QSO that TrustedQSL would be reading when it returns the
+// ident (tqslconvert.cpp:1228-1229), even if that QSO then fails.
+func (wr *Writer) writeIdent() error {
+	if wr.started {
+		return nil
+	}
+	if err := wr.write([]byte(identRecord(wr.id, wr.cfg) + "\n")); err != nil {
+		return err
+	}
+	wr.started = true
 	wr.gen++
 	return nil
 }
