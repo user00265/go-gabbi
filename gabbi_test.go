@@ -85,7 +85,7 @@ func TestRecCertUID(t *testing.T) {
 
 func TestRecStation(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
-	fs, err := cfg.stationFields(usStation())
+	fs, _, err := cfg.stationFields(usStation())
 	if err != nil {
 		t.Fatalf("stationFields: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestRecStation(t *testing.T) {
 		"<CERT_UID:1>1\n" +
 		"<CALL:6>KF0TST\n" +
 		"<DXCC:3>291\n" +
-		"<GRIDSQUARE:6>EM10dh\n" +
+		"<GRIDSQUARE:6>EM10DH\n" +
 		"<ITUZ:1>7\n" +
 		"<CQZ:1>4\n" +
 		"<US_STATE:2>TX\n" +

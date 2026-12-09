@@ -35,7 +35,7 @@ func TestSignDataWorkedExample(t *testing.T) {
 				t.Fatalf("SignData: %v", err)
 			}
 			// Station part in sigspec tSTATION order (config.xml:7830-7847):
-			// CQZ "4", GRIDSQUARE "EM10dh", ITUZ "7", US_COUNTY "Travis",
+			// CQZ "4", GRIDSQUARE "EM10DH", ITUZ "7", US_COUNTY "Travis",
 			// US_STATE "TX" (location.cpp:859-886). Contact part in tCONTACT
 			// order (config.xml:7818-7829): BAND, CALL, FREQ, MODE, QSO_DATE
 			// "%04d-%02d-%02d", QSO_TIME "%02d:%02d:%02dZ"
@@ -82,8 +82,9 @@ func TestSignDataASCIIUpper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignData: %v", err)
 	}
-	// string_toupper is toupper per byte in the C locale
-	// (location.cpp:403-406), which leaves bytes >= 0x80 alone.
+	// string_toupper is toupper per byte (location.cpp:403-406). glibc
+	// leaves bytes >= 0x80 alone in the C and UTF-8 locales; the edited
+	// config lets a non-ASCII value in, which a shipped one cannot.
 	const want = "4EM10DH7TRAVISéTX20MW1AW14.250SSB2026-11-0115:30:00Z"
 	if got != want {
 		t.Errorf("SignData =\n %q\nwant\n %q", got, want)
@@ -230,24 +231,41 @@ func TestStationDetails(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
 	// "NAME: value" joined by ", " in tSTATION order, value not uppercased
 	// (location.cpp:880-883).
-	const want = "CQZ: 4, GRIDSQUARE: EM10dh, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"
+	const want = "CQZ: 4, GRIDSQUARE: EM10DH, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"
 	if got, err := StationDetails(cfg, usStation()); err != nil || got != want {
 		t.Errorf("StationDetails = %q, %v, want %q", got, err, want)
 	}
 }
 
+// TestStationDetailsTruncation uses the longest valid values: a four-grid
+// list (27 bytes, config.xml:1316), an IOTA, the longest county (config.xml:5233)
+// and park list (7070) of Nebraska, and both zones (NE is 07:04, config.xml:7481).
+// The details are 144 bytes. TrustedQSL's result past 127 is undefined
+// (tqslconvert.cpp:1825-1828); go-gabbi cuts at 127.
 func TestStationDetailsTruncation(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
-	st := usStation()
-	st.GridSquare = strings.Repeat("A", 200)
+	st := Station{
+		Call: "KF0TST", DXCC: 291,
+		GridSquare: "AA00AA,AA00AA,AA00AA,AA00AA",
+		IOTA:       "NA-001",
+		ITUZ:       7, CQZ: 4,
+		Fields: map[string]string{
+			"US_STATE":  "NE",
+			"US_COUNTY": "Scotts Bluff",
+			"US_PARK":   "TR07,TR08,TR14,TR15,AA05",
+		},
+	}
 	got, err := StationDetails(cfg, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// tqslconvert.cpp:1825-1828 copies loc_details into char stnloc[128].
-	want := ("CQZ: 4, GRIDSQUARE: " + st.GridSquare)[:127]
-	if got != want {
-		t.Errorf("StationDetails = %q (%d bytes), want %q", got, len(got), want)
+	full := "CQZ: 4, GRIDSQUARE: AA00AA,AA00AA,AA00AA,AA00AA, IOTA: NA-001, ITUZ: 7, " +
+		"US_COUNTY: Scotts Bluff, US_PARK: TR07,TR08,TR14,TR15,AA05, US_STATE: NE"
+	if len(full) <= 127 {
+		t.Fatalf("test input gives %d bytes, want more than 127", len(full))
+	}
+	if got != full[:127] {
+		t.Errorf("StationDetails = %q (%d bytes), want %q", got, len(got), full[:127])
 	}
 }
 
@@ -360,5 +378,48 @@ func TestNilConfigNoPanic(t *testing.T) {
 	}
 	if ss := cfg.Sigspec(); ss.Name != "" || ss.Station != nil || ss.Contact != nil {
 		t.Errorf("Sigspec = %+v, want zero", ss)
+	}
+}
+
+// TestSignDataTooLong: tqsl_adifMakeField writes SIGNDATA into char buf[256]
+// (location.cpp:3844, 3894): "<SIGNDATA:NNN>" is 14 bytes and the copy
+// includes a NUL (adif.cpp:600-604, 648), so 241 bytes fit and 242 do not.
+// TrustedQSL ignores the failure; go-gabbi returns an error. A valid station
+// and a normalized QSO stay far below the limit (at most about 190 bytes:
+// the longest station values are 75 bytes and the longest QSO values 112),
+// so this is a guard. The test reaches it through SignData, which does not
+// normalize, with a CALL longer than the 20 bytes NormalizeQSO accepts.
+func TestSignDataTooLong(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	base, err := SignData(cfg, usStation(), workedQSO())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		n    int
+		ok   bool
+	}{
+		{"241 bytes", 241, true},
+		{"242 bytes", 242, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := workedQSO()
+			q.Call += strings.Repeat("W", tc.n-len(base))
+			got, err := SignData(cfg, usStation(), q)
+			if tc.ok {
+				if err != nil || len(got) != tc.n {
+					t.Fatalf("SignData = %d bytes, %v, want %d bytes", len(got), err, tc.n)
+				}
+				return
+			}
+			var qe *QSOError
+			if !errors.Is(err, ErrInvalidQSO) || !errors.As(err, &qe) || qe.Field != "SIGNDATA" || qe.Index != -1 {
+				t.Fatalf("SignData = %q, %v, want a QSOError for SIGNDATA wrapping ErrInvalidQSO", got, err)
+			}
+			if got != "" {
+				t.Errorf("SignData returned %d bytes with the error", len(got))
+			}
+		})
 	}
 }

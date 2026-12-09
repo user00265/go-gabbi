@@ -897,7 +897,8 @@ func isCSpace(b byte) bool {
 	return b == ' ' || (b >= '\t' && b <= '\r')
 }
 
-// asciiUpper uppercases ASCII letters only, like toupper in the C locale.
+// asciiUpper uppercases ASCII letters only. This matches glibc's toupper in
+// the C and UTF-8 locales; non-ASCII cannot reach the sign data.
 func asciiUpper(s string) string {
 	for i := 0; i < len(s); i++ {
 		if 'a' <= s[i] && s[i] <= 'z' {

@@ -85,7 +85,11 @@ static int check_sign(const char *p12_1, const char *p12_2, const char *adif_pat
     check(tqsl_setStationLocationCapturePage(loc, 1), "page 1");
     check(tqsl_setLocationCallSign(loc, "KF0TST", 291), "callsign");
     check(tqsl_updateStationLocationCapture(loc), "update page 1");
-    check(tqsl_setLocationField(loc, "GRIDSQUARE", "em10dh"), "GRIDSQUARE");
+    /* The station editor runs the grid through tqsl_verifyGridFormat, which
+     * uppercases it, before it sets the field (tqslwiz.cpp:1038-1141). */
+    char grid[TQSL_GRID_MAX + 1];
+    check(tqsl_verifyGridFormat("em10dh", 1, grid, sizeof grid), "verify GRIDSQUARE");
+    check(tqsl_setLocationField(loc, "GRIDSQUARE", grid), "GRIDSQUARE");
     check(tqsl_setLocationField(loc, "CQZ", "4"), "CQZ");
     check(tqsl_setLocationField(loc, "ITUZ", "7"), "ITUZ");
     check(tqsl_setLocationField(loc, "IOTA", "na-001"), "IOTA");

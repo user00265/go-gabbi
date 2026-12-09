@@ -23,11 +23,16 @@ type Station struct {
 	Call string
 	// DXCC is the ARRL DXCC entity number, such as 291 for the USA.
 	DXCC int
-	// GridSquare is the Maidenhead locator. Its case is kept.
+	// GridSquare is the Maidenhead locator, or a comma-separated list of
+	// them. It is checked and uppercased the way TrustedQSL's station editor
+	// does: see [Config.ValidateStation]. Leave it empty for none; white
+	// space alone is an error.
 	GridSquare string
 	// ITUZ and CQZ are the ITU and CQ zones. 0 means unset.
 	ITUZ, CQZ int
-	// IOTA is the Islands On The Air reference. It is uppercased.
+	// IOTA is the Islands On The Air reference, such as "NA-001". It is
+	// uppercased and must be exactly six characters, with no surrounding
+	// white space. Leave it empty for none; white space alone is an error.
 	IOTA string
 	// Fields holds the other location fields by GAbbI id, such as
 	// "US_STATE": "TX". Values of list fields are the configuration's
@@ -76,6 +81,9 @@ const (
 	intypeBadZone = 4
 
 	flagUpper = 1
+	// flagSelNxt marks a field the station editor will not let the user pass
+	// without a selection (TQSL_LOCATION_FIELD_SELNXT, location.h:17).
+	flagSelNxt = 4
 )
 
 // stationError is an invalid station field. It wraps [ErrInvalidStation]
@@ -95,45 +103,102 @@ func stationErr(field, format string, args ...any) error {
 	return &stationError{field: field, msg: fmt.Sprintf(format, args...)}
 }
 
-// ValidateStation checks st against the configuration the way TrustedQSL's
-// station location editor does, and returns an error wrapping
-// [ErrInvalidStation] that names the offending field.
+// ValidateStation checks st against the configuration and returns an error
+// wrapping [ErrInvalidStation] that names the offending field.
 //
-//   - Call is required and must pass the same callsign check as a QSO call.
-//   - DXCC is required and must be a configured entity. Deleted entities are
-//     accepted; whether the certificate allows one is checked when signing.
-//   - Every Fields key must be a field on the location pages this station
-//     reaches: page 1, then the page that follows it and whose dependency
-//     matches, and so on. The typed ids (CALL, DXCC, GRIDSQUARE, ITUZ, CQZ,
-//     IOTA) are rejected in Fields.
-//   - List fields must match one of the configured values for their
-//     dependency, such as a county of the selected state. The match ignores
-//     ASCII case, as tqsl_setLocationField does.
-//   - ITUZ and CQZ, when set, must be within the configured range, and must
-//     fit the zone map of the DXCC entity and of the primary subdivision
-//     (state, province, oblast, prefecture or kunta). 0 matches any zone.
-//
-// Two rules are stricter than TrustedQSL:
+// Checked here, and not by TrustedQSL's library (tqsllib):
 //
 //   - Call is run through the QSO callsign check. TrustedQSL does not check
 //     station callsigns, because it takes them from certificates.
-//   - A list value must be the configured enum value, compared ignoring
-//     case. TrustedQSL's tqsl_setLocationField also accepts a fuzzy match on
-//     the label (location.cpp:4154-4161), such as "Texas" for "TX"; this
-//     package rejects those.
+//   - A list value that matches no configured value is rejected. When
+//     TrustedQSL loads a saved station it leaves such a value unselected and
+//     says nothing (location.cpp:2943-2957). A CQ or ITU zone outside the list
+//     is rejected too; loading drops it and reports it, and the application
+//     adds "The invalid data was ignored." (location.cpp:2958-2961,
+//     2985-2992; apps/tqsl.cpp:1852).
+//   - A list value is matched ignoring case against the configured value
+//     only. tqsl_setLocationField also takes a fuzzy match on the label
+//     (location.cpp:4154-4161), such as "Texas" for "TX", and this package
+//     does not.
+//   - A Fields key for a field that is not on the pages the station reaches
+//     is rejected, even when its value is empty. The reached pages are page
+//     1, then the page that follows it and whose dependency matches, and so
+//     on. The typed ids (CALL, DXCC, GRIDSQUARE, ITUZ, CQZ, IOTA) are
+//     rejected in Fields; use the Station fields.
 //   - NUL bytes in station text are rejected to avoid C string truncation.
+//   - A GridSquare list longer than the 27 characters the field holds is
+//     rejected. tqsl_setLocationFieldCharData cuts it silently
+//     (location.cpp:2718).
 //   - List and numeric values are matched without trimming surrounding
 //     whitespace. Text fields are trimmed when the station is written.
 //
+// Checked here because TrustedQSL's station editor checks it and tqsllib does
+// not:
+//
+//   - GridSquare is split on commas, each token trimmed and passed through
+//     the rules of tqsl_verifyGridFormat (location.cpp:628-691), as
+//     apps/tqslwiz.cpp:1038-1141 does. A single grid has 2, 4, 6, 8, 10 or 12
+//     characters, a list member 2, 4 or 6. The stored value is uppercase.
+//     The editor cuts a longer token to that length and stores the cut text;
+//     this package rejects it, which is stricter than the editor.
+//   - IOTA must be six characters, with no surrounding white space, begin
+//     with AF-, AN-, AS-, EU-, NA-, OC- or SA-, and end in three ASCII digits
+//     (apps/tqslwiz.cpp:1150-1169). The editor's own number test also takes a
+//     sign or a leading space there. This package does not.
+//
+// Left to the calling application, because TrustedQSL's library accepts the
+// station and only its editor insists:
+//
+//   - A required subdivision (US state, Canadian province, Japanese
+//     prefecture, Finnish kunta). The editor refuses to continue without one
+//     (apps/tqslwiz.cpp:1199-1204). Use [Config.UnselectedStationFields] to
+//     find out which are missing.
+//   - Whether a well-formed grid fits the station. The editor only warns
+//     about a grid that does not match the DXCC entity or primary
+//     subdivision, and lets the user continue (apps/tqslwiz.cpp:1097-1135).
+//
+// The same in TrustedQSL:
+//
+//   - Call and DXCC are required, and DXCC must be a configured entity.
+//     Deleted entities are accepted; whether the certificate allows one is
+//     checked when signing.
+//   - A list value set through tqsl_setLocationField must match a configured
+//     value for its dependency, such as a county of the selected state; that
+//     function returns an error for one that does not (location.cpp:4185).
+//   - ITUZ and CQZ, when set, must be within the configured range and fit
+//     the zone map of the DXCC entity and of the primary subdivision (state,
+//     province, oblast, prefecture or kunta). 0 matches any zone.
+//
 // ValidateStation does not change st. The canonical forms (the configured
-// spelling of list values, uppercased callsign and IOTA) are applied when
-// the station is written. A nil Config gives an error wrapping [ErrConfig].
+// spelling of list values, uppercased callsign, grid and IOTA) are applied
+// when the station is written. A nil Config gives an error wrapping
+// [ErrConfig].
 func (c *Config) ValidateStation(st Station) error {
 	if c == nil {
 		return fmt.Errorf("%w: nil Config", ErrConfig)
 	}
-	_, err := c.stationFields(st)
+	_, _, err := c.stationFields(st)
 	return err
+}
+
+// UnselectedStationFields returns the GAbbI ids of the fields that TrustedQSL's
+// station editor would make the user fill in before it lets them continue, and
+// that st leaves empty. They are the fields flagged "must be selected" in the
+// configuration (flags="4", TQSL_LOCATION_FIELD_SELNXT, location.h:17) on the
+// pages st reaches: for a US station without a state it returns US_STATE. The
+// editor refuses such a station (apps/tqslwiz.cpp:1199-1204); TrustedQSL's
+// library and [Config.ValidateStation] accept it, so an application calls this
+// to ask the user before it signs. The ids are in page order, and the result is
+// nil when there are none.
+//
+// For an invalid station it returns the error [Config.ValidateStation] returns,
+// and for a nil Config an error wrapping [ErrConfig].
+func (c *Config) UnselectedStationFields(st Station) ([]string, error) {
+	if c == nil {
+		return nil, fmt.Errorf("%w: nil Config", ErrConfig)
+	}
+	_, unselected, err := c.stationFields(st)
+	return unselected, err
 }
 
 // rawStationValue returns the value st gives for the field id, before
@@ -166,14 +231,15 @@ func itoaNonZero(n int) string {
 // stationFields validates st and returns its tSTATION fields in
 // configuration page order, with canonical values, leaving out empty values
 // and BADZONE fields. It is the single source for the tSTATION record and
-// the station part of the sign data. When st is invalid it returns the error
-// ValidateStation returns.
-func (c *Config) stationFields(st Station) ([]stationField, error) {
+// the station part of the sign data. It also returns the ids of the fields on
+// the reached pages that the editor requires and st leaves empty, in page
+// order. When st is invalid it returns the error ValidateStation returns.
+func (c *Config) stationFields(st Station) ([]stationField, []string, error) {
 	for _, value := range []struct{ field, text string }{
 		{"CALL", st.Call}, {"GRIDSQUARE", st.GridSquare}, {"IOTA", st.IOTA},
 	} {
 		if strings.ContainsRune(value.text, 0) {
-			return nil, stationErr(value.field, "field contains NUL byte")
+			return nil, nil, stationErr(value.field, "field contains NUL byte")
 		}
 	}
 	keys := make([]string, 0, len(st.Fields))
@@ -184,28 +250,29 @@ func (c *Config) stationFields(st Station) ([]stationField, error) {
 	for _, field := range keys {
 		value := st.Fields[field]
 		if strings.ContainsRune(field, 0) || strings.ContainsRune(value, 0) {
-			return nil, stationErr(field, "field contains NUL byte")
+			return nil, nil, stationErr(field, "field contains NUL byte")
 		}
 	}
 	if st.Call == "" {
-		return nil, stationErr("CALL", "callsign is required")
+		return nil, nil, stationErr("CALL", "callsign is required")
 	}
 	if call := asciiUpper(st.Call); !checkCallSign(call) {
-		return nil, stationErr("CALL", "Invalid amateur CALL (%s)", call)
+		return nil, nil, stationErr("CALL", "Invalid amateur CALL (%s)", call)
 	}
 	if st.DXCC == 0 {
-		return nil, stationErr("DXCC", "DXCC entity is required")
+		return nil, nil, stationErr("DXCC", "DXCC entity is required")
 	}
 	ent, ok := c.dxcc(st.DXCC)
 	if !ok {
-		return nil, stationErr("DXCC", "unknown DXCC entity %d", st.DXCC)
+		return nil, nil, stationErr("DXCC", "unknown DXCC entity %d", st.DXCC)
 	}
 
 	var (
-		out      []stationField
-		values   = map[string]string{} // canonical values by id
-		selected = map[string]enumItem{}
-		onPages  = map[string]bool{}
+		out        []stationField
+		unselected []string
+		values     = map[string]string{} // canonical values by id
+		selected   = map[string]enumItem{}
+		onPages    = map[string]bool{}
 	)
 	pages := c.pages()
 	visited := map[int]bool{}
@@ -226,11 +293,14 @@ func (c *Config) stationFields(st Station) ([]stationField, error) {
 			}
 			raw := rawStationValue(st, fid)
 			if raw == "" {
+				if f.flags == flagSelNxt {
+					unselected = append(unselected, fid)
+				}
 				continue
 			}
 			v, item, err := c.resolveStationField(f, raw, values)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if v == "" {
 				continue
@@ -245,23 +315,23 @@ func (c *Config) stationFields(st Station) ([]stationField, error) {
 
 	for _, id := range typedStationFields() {
 		if _, ok := st.Fields[id]; ok {
-			return nil, stationErr(id, "use the Station field, not Fields")
+			return nil, nil, stationErr(id, "use the Station field, not Fields")
 		}
 		if rawStationValue(st, id) != "" && !onPages[id] {
-			return nil, stationErr(id, "not a location field for DXCC %d", st.DXCC)
+			return nil, nil, stationErr(id, "not a location field for DXCC %d", st.DXCC)
 		}
 	}
 	for _, k := range keys {
 		f, ok := c.locField(k)
 		if !ok || !onPages[k] || f.intype == intypeBadZone {
-			return nil, stationErr(k, "not a location field for DXCC %d", st.DXCC)
+			return nil, nil, stationErr(k, "not a location field for DXCC %d", st.DXCC)
 		}
 	}
 
 	if err := checkZones(st, ent, onPages, selected); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, unselected, nil
 }
 
 // nextPage is find_next_page (location.cpp:2340-2362): the first page, by
@@ -294,6 +364,14 @@ func (c *Config) resolveStationField(f locField, raw string, values map[string]s
 		// The entity list (location.cpp:1860-1945). Checked in
 		// stationFields.
 		return raw, nil, nil
+	case f.id == "GRIDSQUARE":
+		v, err := gridSquareValue(raw, f.length)
+		return v, nil, err
+	case f.id == "IOTA":
+		if msg := iotaProblem(raw); msg != "" {
+			return "", nil, stationErr(f.id, "%s", msg)
+		}
+		return asciiUpper(raw), nil, nil
 	case f.intype == intypeDDList || f.intype == intypeList:
 		if f.enums != nil {
 			dep := ""
@@ -331,6 +409,103 @@ func (c *Config) resolveStationField(f locField, raw string, values map[string]s
 		v = asciiUpper(v)
 	}
 	return v, nil, nil
+}
+
+// gridSquareValue is the station editor's handling of the GRIDSQUARE text
+// (apps/tqslwiz.cpp:1038-1141). wxStringTokenizer splits it on commas, keeping
+// empty tokens except the ones after the last non-empty token, but returning
+// one empty token for a string of commas alone. Each token is trimmed and
+// checked by verifyGrid, with twelve set only when there is a single token.
+// The editor stores the tokens as verifyGrid returns them, joined by commas.
+// maxLen is the field's len; TrustedQSL cuts a longer value silently
+// (location.cpp:2718), this function rejects it. The tokenizer behavior is
+// from wxWidgets 3.2, src/common/tokenzr.cpp (SetString, DoHasMoreTokens);
+// TrustedQSL's tree does not contain wxWidgets.
+func gridSquareValue(raw string, maxLen int) (string, error) {
+	tokens := strings.Split(raw, ",")
+	for len(tokens) > 1 && tokens[len(tokens)-1] == "" {
+		tokens = tokens[:len(tokens)-1]
+	}
+	stored := make([]string, len(tokens))
+	for i, tok := range tokens {
+		tok = trimC(tok)
+		g, msg := verifyGrid(tok, len(tokens) == 1)
+		if msg != "" {
+			return "", stationErr("GRIDSQUARE", "%s: %s", tok, msg)
+		}
+		stored[i] = g
+	}
+	v := strings.Join(stored, ",")
+	if len(v) > maxLen {
+		return "", stationErr("GRIDSQUARE", "grid list is %d characters, longer than the %d the field holds", len(v), maxLen)
+	}
+	return v, nil
+}
+
+// verifyGrid follows tqsl_verifyGridFormat (location.cpp:628-691). It
+// uppercases and trims grid, then checks the length (2, 4 or 6, and 8, 10 or
+// 12 when twelve is set) and the pairs: letters A-R, digits, letters A-X,
+// digits, letters A-X, digits. It returns the uppercase text, or the editor's
+// message (apps/tqslwiz.cpp:1065-1084) for the first fault. TrustedQSL cuts
+// the token to 12 or 6 bytes before it checks it (location.cpp:635-638); this
+// function rejects a longer token with the format message. The checks are on
+// bytes, so a non-ASCII byte is never a letter or digit.
+func verifyGrid(grid string, twelve bool) (g, msg string) {
+	g = trimC(asciiUpper(grid))
+	limit := 6
+	if twelve {
+		limit = 12
+	}
+	if n := len(g); n == 0 || n%2 != 0 || n > limit {
+		return "", "Invalid Gridsquare Format"
+	}
+	inRange := func(i int, lo, hi byte) bool { return g[i] >= lo && g[i] <= hi }
+	// Each entry checks the byte pair at 2i, 2i+1 and names the fault.
+	for i, p := range [...]struct {
+		lo, hi      byte
+		first, next string
+	}{
+		{'A', 'R', "Invalid Grid Field", "Invalid Grid Field"},
+		{'0', '9', "Invalid Grid Square", "Invalid Grid Subsquare"},
+		{'A', 'X', "Invalid Grid Subsquare", "Invalid Grid Subsquare"},
+		{'0', '9', "Invalid Grid Sub-subsquare", "Invalid Grid Sub-subsquare"},
+		{'A', 'X', "Invalid Grid Sub-subsquare", "Invalid Grid Sub-subsquare"},
+		{'0', '9', "Invalid Grid Sub-subsquare", "Invalid Grid Sub-subsquare"},
+	} {
+		if 2*i >= len(g) {
+			break
+		}
+		if !inRange(2*i, p.lo, p.hi) {
+			return "", p.first
+		}
+		if !inRange(2*i+1, p.lo, p.hi) {
+			return "", p.next
+		}
+	}
+	return g, ""
+}
+
+// iotaProblem is the station editor's IOTA check (apps/tqslwiz.cpp:1150-1169).
+// It returns the editor's message, or "" when raw is acceptable. The editor
+// does not trim. Its last test is wxString::ToLong on the final three
+// characters, which also takes leading white space and one sign (wxWidgets
+// 3.2, src/common/string.cpp, ToLong and WX_STRING_TO_X_TYPE_END; TrustedQSL's
+// tree does not contain wxWidgets). This function takes ASCII digits only.
+func iotaProblem(raw string) string {
+	v := asciiUpper(raw)
+	r := []rune(v)
+	if len(r) != 6 {
+		return fmt.Sprintf("IOTA value %s is not valid.", v)
+	}
+	if !slices.Contains([]string{"AF-", "AN-", "AS-", "EU-", "NA-", "OC-", "SA-"}, string(r[:3])) {
+		return fmt.Sprintf("IOTA reference %s is not correct. Must start with AF-, AN-, AS-, EU-, NA-, OC- or SA-", v)
+	}
+	for _, d := range r[3:] {
+		if d < '0' || d > '9' {
+			return fmt.Sprintf("IOTA reference %s is not correct. Must have a number after the '-'", v)
+		}
+	}
+	return ""
 }
 
 // checkZones is the zone sanity check at the end of update_page

@@ -483,7 +483,7 @@ func TestWriterStationChange(t *testing.T) {
 	if got := rs[5].uid(t, "CERT_UID"); got != 1 {
 		t.Errorf("second tSTATION CERT_UID = %d, want 1", got)
 	}
-	if g, _ := rs[5].get("GRIDSQUARE"); g != "EM10di" {
+	if g, _ := rs[5].get("GRIDSQUARE"); g != "EM10DI" {
 		t.Errorf("second tSTATION GRIDSQUARE = %q", g)
 	}
 	if got := rs[6].uid(t, "STATION_UID"); got != 2 {

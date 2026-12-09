@@ -20,9 +20,7 @@ import (
 // tq8KnownGaps lists golden cases that should pass and do not yet, each with
 // the audit finding that explains it. A later task deletes an entry when it
 // corrects the library.
-var tq8KnownGaps = map[string]string{
-	"station-grid-lower": "A-1",
-}
+var tq8KnownGaps = map[string]string{}
 
 // tq8StoreDifferences lists the cases whose duplicate store go-gabbi keeps
 // differently from TrustedQSL on purpose (owner decision 1, see DupeStore).
@@ -662,5 +660,23 @@ func compareGAbbIRecords(t *testing.T, got, want []gRecord) {
 				}
 			}
 		}
+	}
+}
+
+// TestStationWithoutStateSigns: TrustedQSL's library signs a US station with
+// no state (the editor refuses it, apps/tqslwiz.cpp:1199-1204). go-gabbi
+// must produce the same records, and must say which field is unselected.
+func TestStationWithoutStateSigns(t *testing.T) {
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			c := loadTQ8Case(t, "station-us-nostate")
+			cs := newCaseSigner(t, version, c)
+			if got, err := cs.cfg.UnselectedStationFields(c.Station); err != nil || !slices.Equal(got, []string{"US_STATE"}) {
+				t.Fatalf("UnselectedStationFields = %q, %v, want [US_STATE]", got, err)
+			}
+			out, rep, err := cs.sign(t, 1)
+			cs.checkRun(t, 1, out, rep, err)
+			cs.checkStore(t, 1)
+		})
 	}
 }

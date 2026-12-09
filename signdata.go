@@ -6,8 +6,12 @@ import (
 	"strings"
 )
 
-// TrustedQSL buffer limits that shape the duplicate keys. Each is a C char
-// array, so it holds one byte less than its size.
+// Buffer sizes in TrustedQSL's duplicate check. Each is a C char array.
+// TrustedQSL fills detailsMax and legacyKeyMax with strncpy, which adds no NUL
+// when the source fills the buffer, so what it does with a longer value is
+// undefined (location.cpp:3899, 4585, 4601); cutting at size-1 bytes is
+// go-gabbi's own deterministic choice there. It fills dupeKeyMax with
+// snprintf, which does cut at size-1 bytes (tqslconvert.cpp:1838-1839).
 const (
 	// detailsMax is char stnloc[128] and unsigned char qso[128]
 	// (tqslconvert.cpp:1825-1826).
@@ -17,6 +21,13 @@ const (
 	// legacyKeyMax is char signdata[1024] (tqslconvert.cpp:1194).
 	legacyKeyMax = 1023
 )
+
+// signDataMax is what fits in the SIGNDATA field. tqsl_adifMakeField writes it
+// into char buf[256] (location.cpp:3844, 3894), after the 14 bytes of
+// "<SIGNDATA:NNN>" and before a NUL (adif.cpp:600-604, 648). TrustedQSL
+// ignores the failure. A valid station and a normalized QSO stay far below
+// it, so SignData uses it as a guard.
+const signDataMax = 241
 
 // SignData returns the bytes TrustedQSL signs for q at station st, as
 // make_sign_data and tqsl_getGABBItCONTACTData build them
@@ -33,9 +44,10 @@ const (
 // normalize it. A zero q.Time counts as a missing date.
 //
 // An invalid station gives an error wrapping [ErrInvalidStation]. A missing
-// required contact field gives a [*QSOError] with Index -1 wrapping
-// [ErrInvalidQSO]. A tCONTACT field TrustedQSL does not know gives an error
-// wrapping [ErrConfig], as does a nil cfg.
+// required contact field, or a result longer than the 241 bytes the SIGNDATA
+// field can hold, gives a [*QSOError] with Index -1 wrapping [ErrInvalidQSO].
+// A tCONTACT field TrustedQSL does not know gives an error wrapping
+// [ErrConfig], as does a nil cfg.
 func SignData(cfg *Config, st Station, q QSO) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("%w: nil Config", ErrConfig)
@@ -75,13 +87,19 @@ func SignData(cfg *Config, st Station, q QSO) (string, error) {
 		}
 		b.WriteString(trimC(v))
 	}
-	// string_toupper (location.cpp:403-406, 3829).
-	return asciiUpper(b.String()), nil
+	// string_toupper (location.cpp:403-406, 3829). Matches glibc in the C
+	// locale; non-ASCII bytes cannot reach here from a valid station.
+	sd := asciiUpper(b.String())
+	if len(sd) > signDataMax {
+		return "", &QSOError{Index: -1, Field: "SIGNDATA", Err: ErrInvalidQSO,
+			Detail: fmt.Sprintf("sign data is %d bytes, longer than the %d TrustedQSL can write", len(sd), signDataMax)}
+	}
+	return sd, nil
 }
 
 // stationValues returns the canonical tSTATION values of st by GAbbI name.
 func stationValues(cfg *Config, st Station) (map[string]string, error) {
-	fs, err := cfg.stationFields(st)
+	fs, _, err := cfg.stationFields(st)
 	if err != nil {
 		return nil, err
 	}
@@ -161,9 +179,11 @@ func QSODetails(cfg *Config, q QSO) string {
 // StationDetails returns the station description TrustedQSL stores with each
 // duplicate key: "NAME: value" for each non-empty tSTATION field of the
 // sigspec, in sigspec order, joined by ", " (location.cpp:880-883). Values
-// keep their case. The result is cut to 127 bytes, as TrustedQSL copies it
-// into a 128-byte buffer (tqslconvert.cpp:1825-1828); the cut may fall
-// inside a multi-byte character. An invalid station returns an error wrapping
+// keep their case. TrustedQSL copies the text into a 128-byte buffer
+// (tqslconvert.cpp:1825-1828) and its behavior past 127 bytes is undefined;
+// this function cuts the result at 127 bytes. A valid station can exceed that
+// (a Nebraska station with a long county and park list and every zone set
+// does). An invalid station returns an error wrapping
 // [ErrInvalidStation]; a nil cfg returns an error wrapping [ErrConfig].
 func StationDetails(cfg *Config, st Station) (string, error) {
 	if cfg == nil {
@@ -184,8 +204,9 @@ func StationDetails(cfg *Config, st Station) (string, error) {
 
 // DupeKey returns TrustedQSL's duplicate key for q: the certificate
 // callsign followed by [QSODetails], cut to 127 bytes
-// (tqslconvert.cpp:1826-1839). QSODetails is cut to 127 bytes first, as
-// TrustedQSL holds it in its own 128-byte buffer. A nil c counts as an
+// (tqslconvert.cpp:1826-1839), which is what snprintf does. QSODetails is cut
+// to 127 bytes first because TrustedQSL holds it in its own 128-byte buffer,
+// where its behavior past that size is undefined. A nil c counts as an
 // empty callsign. A nil cfg gives "".
 func DupeKey(c *Certificate, cfg *Config, q QSO) string {
 	if cfg == nil {
@@ -204,7 +225,7 @@ func DupeKey(c *Certificate, cfg *Config, q QSO) string {
 // BN_bn2hex (openssl_cert.cpp:1840-1844): whole bytes with leading zero bytes
 // dropped, so 0x0A0B is "0A0B", zero is "0" and a negative serial gets a "-"
 // prefix. The result is cut to 1023 bytes, the size of TrustedQSL's buffer
-// (tqslconvert.cpp:1194).
+// (tqslconvert.cpp:1194), where its behavior past that size is undefined.
 func LegacyDupeKey(c *Certificate, signData string) string {
 	return truncate(truncate(signData, legacyKeyMax)+serialHex(c), legacyKeyMax)
 }

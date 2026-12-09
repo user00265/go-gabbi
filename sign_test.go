@@ -65,7 +65,7 @@ func (s *mapStore) Delete(_ context.Context, key string) error {
 const (
 	// StationDetails: "NAME: value" for each non-empty tSTATION sigspec
 	// field, joined by ", " (location.cpp:880-883).
-	testDetails = "CQZ: 4, GRIDSQUARE: EM10dh, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"
+	testDetails = "CQZ: 4, GRIDSQUARE: EM10DH, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"
 	// Dupe key: certificate callsign + trimmed tCONTACT values, not
 	// uppercased (tqslconvert.cpp:1836-1839).
 	testKey1 = "KF0TST20MW1AW14.250SSB2026-11-0115:30:00Z"
@@ -445,7 +445,7 @@ func TestSignOutOfRangeEmitsOnlyIdent(t *testing.T) {
 }
 
 // Station details with a park added, as location.cpp:880-883 builds them.
-const testDetailsPark = "CQZ: 4, GRIDSQUARE: EM10dh, ITUZ: 7, US_COUNTY: Travis, US_PARK: NP04, US_STATE: TX"
+const testDetailsPark = "CQZ: 4, GRIDSQUARE: EM10DH, ITUZ: 7, US_COUNTY: Travis, US_PARK: NP04, US_STATE: TX"
 
 func parkStation() Station {
 	st := usStation()
@@ -548,10 +548,10 @@ func TestSignDupes(t *testing.T) {
 			// A field in both with a new value: duplicate with both
 			// details reported (1924-1937).
 			name: "d gridsquare changed", st: usStation(),
-			seed: map[string]string{testKey1: strings.Replace(testDetails, "EM10dh", "EM10dg", 1)},
+			seed: map[string]string{testKey1: strings.Replace(testDetails, "EM10DH", "EM10DG", 1)},
 			want: Duplicate,
-			old:  strings.Replace(testDetails, "EM10dh", "EM10dg", 1), new: testDetails,
-			wantStore: map[string]string{testKey1: strings.Replace(testDetails, "EM10dh", "EM10dg", 1)},
+			old:  strings.Replace(testDetails, "EM10DH", "EM10DG", 1), new: testDetails,
+			wantStore: map[string]string{testKey1: strings.Replace(testDetails, "EM10DH", "EM10DG", 1)},
 			wantCalls: []string{get(legacy), get(testKey1)},
 		},
 		{
@@ -593,7 +593,7 @@ func TestSignDupes(t *testing.T) {
 			// (key != oldstn[i], 1925), so the QSO is signed again.
 			// go-gabbi replaces the row; TrustedQSL keeps it.
 			name: "old field empty, go-gabbi replaces the row", st: usStation(),
-			seed:      map[string]string{testKey1: "CQZ: , GRIDSQUARE: EM10dh, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"},
+			seed:      map[string]string{testKey1: "CQZ: , GRIDSQUARE: EM10DH, ITUZ: 7, US_COUNTY: Travis, US_STATE: TX"},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetails},
 			wantCalls: []string{get(legacy), get(testKey1), del(testKey1), put(testKey1, testDetails)},
@@ -603,7 +603,7 @@ func TestSignDupes(t *testing.T) {
 			// spacing-only difference is not a change and the QSO is
 			// signed again. go-gabbi replaces the row; TrustedQSL keeps it.
 			name: "spacing only, go-gabbi replaces the row", st: usStation(),
-			seed:      map[string]string{testKey1: "CQZ:4,GRIDSQUARE:EM10dh,ITUZ:7,US_COUNTY:Travis,US_STATE:TX"},
+			seed:      map[string]string{testKey1: "CQZ:4,GRIDSQUARE:EM10DH,ITUZ:7,US_COUNTY:Travis,US_STATE:TX"},
 			want:      Signed,
 			wantStore: map[string]string{testKey1: testDetails},
 			wantCalls: []string{get(legacy), get(testKey1), del(testKey1), put(testKey1, testDetails)},
@@ -1232,5 +1232,27 @@ func TestSignRejectsInvalidFilterDate(t *testing.T) {
 		if len(out) != 0 || rep.Commit || len(rep.Results) != 0 || len(store.calls) != 0 {
 			t.Errorf("From %v, To %v: wrote %d bytes, report %+v, store calls %v", opt.From, opt.To, len(out), rep, store.calls)
 		}
+	}
+}
+
+// TestSignDuplicateIgnoresGridCase: a row written when go-gabbi kept the
+// grid's case still counts as a duplicate when nothing else in the station
+// changed. TrustedQSL compares the stored details with strcasecmp
+// (tqslconvert.cpp:1892-1895). When the station also gained or lost a field,
+// that comparison fails and the field loop compares values case-sensitively
+// (tqslconvert.cpp:1917-1927), so the grid's case counts as a change: the QSO
+// is reported as a duplicate with the old and new details.
+func TestSignDuplicateIgnoresGridCase(t *testing.T) {
+	cred := newTestCredential(t)
+	old := strings.Replace(testDetails, "EM10DH", "em10dh", 1)
+	store := newMapStore()
+	store.m[testKey1] = old
+	_, rep, _ := runSign(t, []Credential{cred}, usStation(), []QSO{writerQSO("W1AW", 1)}, SignOptions{Dupes: store})
+	wantOutcomes(t, rep, Duplicate)
+	if r := rep.Results[0]; r.OldDetails != old || r.NewDetails != testDetails {
+		t.Errorf("details = %q / %q, want %q / %q", r.OldDetails, r.NewDetails, old, testDetails)
+	}
+	if want := map[string]string{testKey1: old}; !mapsEqual(store.m, want) {
+		t.Errorf("store = %v, want %v", store.m, want)
 	}
 }

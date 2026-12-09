@@ -328,7 +328,7 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 			return pending{}, err
 		}
 	}
-	fields, err := wr.cfg.stationFields(st)
+	fields, _, err := wr.cfg.stationFields(st)
 	if err != nil {
 		qe := &QSOError{Index: -1, Field: "STATION", Err: err}
 		var se *stationError

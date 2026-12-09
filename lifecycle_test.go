@@ -500,7 +500,7 @@ func TestLocalCALifecycle(t *testing.T) {
 		"CERT_UID":    "1",
 		"CALL":        testCallsign,
 		"DXCC":        "291",
-		"GRIDSQUARE":  "EM10dh",
+		"GRIDSQUARE":  "EM10DH",
 		"ITUZ":        "7",
 		"CQZ":         "4",
 		"US_STATE":    "TX",
