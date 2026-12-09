@@ -1,4 +1,4 @@
-/* Cross-implementation interop checks against Debian TrustedQSL 2.8.7-1. */
+/* Cross-implementation interop checks against TrustedQSL. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,10 +148,35 @@ static int check_sign(const char *p12_1, const char *p12_2, const char *adif_pat
     return 0;
 }
 
+/* TQSL loads the key with tqsl_beginSigning before exporting; the export needs it. */
+static int check_export(const char *p12_path, const char *out_path) {
+    check(tqsl_init(), "init");
+    check(tqsl_importPKCS12File(p12_path, "", "", NULL, NULL, NULL), "import p12");
+
+    tQSL_Cert *certs = NULL;
+    int count = 0;
+    check(tqsl_selectCertificates(&certs, &count, "KF0TST", 291, NULL, NULL, 1), "selectCertificates");
+    if (count != 1) {
+        fprintf(stderr, "expected 1 cert to export, got %d\n", count);
+        return 1;
+    }
+    char password[] = "";
+    check(tqsl_beginSigning(certs[0], password, NULL, NULL), "begin signing");
+    check(tqsl_exportPKCS12File(certs[0], out_path, ""), "export p12");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <p12|tq6|sign> ...\n", argv[0]);
+        fprintf(stderr, "usage: %s <p12|tq6|sign|export> ...\n", argv[0]);
         return 2;
+    }
+    if (!strcmp(argv[1], "export")) {
+        if (argc != 4) {
+            fprintf(stderr, "usage: %s export <in.p12> <out.p12>\n", argv[0]);
+            return 2;
+        }
+        return check_export(argv[2], argv[3]);
     }
     if (!strcmp(argv[1], "p12")) {
         if (argc != 4) {

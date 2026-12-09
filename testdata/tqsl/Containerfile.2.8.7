@@ -4,3 +4,4 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
  && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 install -y --no-install-recommends trustedqsl=2.8.7-1 g++ libc6-dev dpkg-dev openssl ca-certificates \
  && mkdir /reference && cd /reference && apt-get source trustedqsl=2.8.7-1
+ENV TQSL_INC=/reference/trustedqsl-2.8.7/src TQSL_LIB=/usr/lib/trustedqsl

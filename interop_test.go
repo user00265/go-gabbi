@@ -121,11 +121,16 @@ func newInteropUserCert(t *testing.T, ca *x509.Certificate, caKey *rsa.PrivateKe
 	key := newTestKey(t)
 	t.Cleanup(func() { clearRSAKey(key) })
 
+	// tqsl_exportPKCS12 fails without a subject emailAddress
+	// (openssl_cert.cpp:2488-2491), and ARRL certificates carry one.
 	subject := pkix.Name{
 		CommonName: "Interop Test Operator",
 		ExtraNames: []pkix.AttributeTypeAndValue{{
 			Type:  testOIDCallsign,
 			Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte("KF0TST")},
+		}, {
+			Type:  asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1},
+			Value: asn1.RawValue{Tag: asn1.TagIA5String, Bytes: []byte("kf0tst@example.org")},
 		}},
 	}
 	exts := []pkix.Extension{

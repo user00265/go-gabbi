@@ -59,6 +59,8 @@ type testCertFields struct {
 	QSONotAfter  string
 	DXCC         string
 	Supersedes   string
+	// Serial is the certificate serial. Zero means a random one.
+	Serial int64
 	// NotAfter is the X.509 validity end. Zero means a day from now.
 	NotAfter time.Time
 }
@@ -160,8 +162,12 @@ func newTestCert(t testing.TB, ca *x509.Certificate, caKey crypto.Signer, pub cr
 		notAfter = f.NotAfter
 		notBefore = notAfter.Add(-48 * time.Hour)
 	}
+	serial := testSerial(t)
+	if f.Serial != 0 {
+		serial = big.NewInt(f.Serial)
+	}
 	tmpl := &x509.Certificate{
-		SerialNumber:          testSerial(t),
+		SerialNumber:          serial,
 		Subject:               subject,
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,

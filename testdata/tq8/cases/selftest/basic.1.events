@@ -1,0 +1,5 @@
+REC IDENT
+REC tCERT
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+ERR 46	line one\nline two	CQZ|4|5 \\ a\ttab

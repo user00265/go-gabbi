@@ -1,0 +1,18 @@
+FROM docker.io/library/debian:sid-slim@sha256:01c15a9b50a3fed88d497ce199cbaabf5ef2d8ef227fe1f2142ddd1b07a32eae
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && printf '%s\n' 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261124T000000Z/ sid main' > /etc/apt/sources.list.d/snapshot.list \
+ && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 install -y --no-install-recommends g++ libc6-dev cmake make libssl-dev libexpat1-dev zlib1g-dev libsqlite3-dev openssl ca-certificates curl
+# The library only: apps needs wxWidgets and curl, tests needs gtest.
+RUN mkdir /reference && cd /reference \
+ && curl -fsSL -o tqsl-2.8.8.tar.gz https://www.arrl.org/tqsl/tqsl-2.8.8.tar.gz \
+ && echo 'e0151dac73a76222d1d4f13d48965950654a21179a40f5925b13403a48e7cb8a  tqsl-2.8.8.tar.gz' | sha256sum -c - \
+ && tar xzf tqsl-2.8.8.tar.gz \
+ && sed -i -e '/CURL/d' -e '/wxWidgets/d' -e '/add_subdirectory(apps)/d' -e '/add_subdirectory(tests)/d' tqsl-2.8.8/CMakeLists.txt \
+ && cmake -S tqsl-2.8.8 -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-DNDEBUG \
+      -DCMAKE_INSTALL_PREFIX=/opt/tqsl-2.8.8 -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_INCLUDEDIR=include \
+ && cmake --build /tmp/build -j"$(nproc)" \
+ && cmake --install /tmp/build \
+ && rm -rf /tmp/build \
+ && test -f /opt/tqsl-2.8.8/share/TrustedQSL/config.xml
+ENV TQSL_INC=/opt/tqsl-2.8.8/include TQSL_LIB=/opt/tqsl-2.8.8/lib

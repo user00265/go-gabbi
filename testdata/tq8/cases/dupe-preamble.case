@@ -1,0 +1,14 @@
+# Run 1 commits W1AW 2026-11-01. Run 2 repeats it (certificate B) before a
+# new contact on certificate A.
+cert KF0TST 291 2020-01-01 2025-12-31 12345
+cert KF0TST 291 2026-01-01 2035-12-31 12346
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+run dupe-seed.adi allowdupes=0 commit=1
+run dupe-preamble.adi allowdupes=0 commit=0

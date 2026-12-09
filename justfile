@@ -28,14 +28,14 @@ fuzz:
         done
     done
 
-# Generate golden fixtures with the pinned tqsl container.
-fixtures:
-    @echo "Generate .tq5 fixtures: sh testdata/tq5/generate.sh EMPTY_OUTPUT_DIRECTORY"
-    @echo "Generate .tq8 fixtures: sh testdata/tq8/generate.sh EMPTY_OUTPUT_DIRECTORY"
+# Regenerate testdata/tq8/VERSION and testdata/tq5/VERSION with TrustedQSL VERSION.
+fixtures VERSION:
+    sh testdata/tq8/generate.sh {{VERSION}}
+    sh testdata/tq5/generate.sh {{VERSION}}
 
-# Run offline cross-implementation interop checks against the pinned tqsl container.
-interop:
-    sh testdata/tq8/verify-interop.sh
+# Run the offline same-key interop checks against TrustedQSL VERSION.
+interop VERSION:
+    sh testdata/tq8/verify-interop.sh {{VERSION}}
 
 # Fail if the global gitignore hides any required path.
 doctor:
