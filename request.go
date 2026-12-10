@@ -82,6 +82,16 @@ type Request struct {
 // TrustedQSL writes -1 for a serial that does not fit a C long, because it
 // does not check the error value of ASN1_INTEGER_get (openssl_cert.cpp:711).
 //
+// The signer's issuer, written to TQSL_CRQ_SIGNATURE_CERT_ISSUER, is OpenSSL's
+// one-line form. go-gabbi's table of short names holds CN, SN, serialNumber, C,
+// L, ST, street, O, OU, title, postalCode, GN, initials, dnQualifier, UID, DC,
+// emailAddress and AROcallsign. An attribute type that OpenSSL has a short
+// name for and the table lacks, such as businessCategory or description, is
+// written as its dotted OID, so an issuer that holds one gives text that
+// differs from TrustedQSL's. The ARRL CA certificates in testdata/ca hold only
+// types in the table. The superseded check in [Sign] builds the same text and
+// is affected the same way.
+//
 // The CSR subject holds a non-ASCII name the way TrustedQSL writes it: the
 // name's UTF-8 bytes are encoded a second time as Latin-1 text
 // (openssl_cert.cpp:672-674). TQSL_CRQ_NAME keeps the name as given.
@@ -90,6 +100,8 @@ type Request struct {
 // the library:
 //   - Check the renewal window with [Certificate.Renewable]
 //     (apps/tqsl.cpp:7501-7514).
+//   - Apply the stored status and supersession of the old certificate, which
+//     [Certificate.Renewable] cannot see; its documentation has the detail.
 //   - Require a signer for a US 1x1 callsign and for a portable callsign, and
 //     an end date for a 1x1 callsign (crqwiz.cpp:1576-1608, 1859-1875).
 //   - Check for overlapping certificates and pending requests

@@ -90,7 +90,10 @@ type NormalizeOptions struct {
 //   - A field that is empty after trimming counts as unset. In TrustedQSL a
 //     present but whitespace-only field still counts as set
 //     (tqslconvert.cpp:977-987) and fails a later check instead, so the
-//     error message can differ.
+//     error message can differ. A blank BAND and FREQ is rejected by both,
+//     with different text. TrustedQSL's trailing white-space strip has no
+//     lower bound, so for an empty value, or one the leading strip emptied,
+//     it reads the byte before the buffer (tqslconvert.cpp:966-968).
 //   - The ADIF Number check on a FREQ or FREQ_RX that atof does not read as
 //     0 (ADIF 3.1.6, Data Types, Number) is stricter than TrustedQSL. For
 //     text that is not an ADIF Number, such as "+14.074" or "1e3",

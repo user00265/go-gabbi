@@ -44,8 +44,8 @@ func errClass(err error) string {
 
 // TestRealPKCS12 loads a real TrustedQSL export and signs one QSO with it.
 // It runs only when GABBI_REAL_P12 names a .p12 file, and never in CI. The
-// expected values are those of the owner's certificate, checked with
-// openssl. The test prints nothing that identifies the owner: no callsign,
+// expected values are those of the certificate in that file, checked with
+// openssl. The test prints nothing that identifies its holder: no callsign,
 // name, e-mail, serial or path, and no error text or output bytes that
 // could hold them. It writes no files.
 //

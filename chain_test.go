@@ -69,7 +69,8 @@ func TestVerifyChainStrict(t *testing.T) {
 }
 
 func TestVerifyChainExpiredCA(t *testing.T) {
-	// Production CA 0a expires before some issued leaves (knowledge §21.2).
+	// A Production CA can expire before leaves it issued: the 2023 one
+	// expires on 2027-06-29 (see VerifyChain).
 	// TrustedQSL's tqsl_expired_is_ok accepts expired certificates:
 	// openssl_cert.cpp:4335-4341, commit 9b30153.
 	leaf, ca, root := chainTestFixture(t)

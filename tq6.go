@@ -41,6 +41,18 @@ type TQ6 struct {
 // [ParseConfig] parses it, so its errors also wrap [ErrConfig] or
 // [ErrConfigOutdated]. Input that decompresses to more than 4 MiB, or that
 // nests elements more than 32 deep, is rejected.
+//
+// Two edge cases of OpenSSL's PEM reader are not reproduced. With
+// PEM_FLAG_EAY_COMPATIBLE it strips trailing bytes that compare at most ' ' as
+// char (pem_lib.c, sanitize_line), which includes every byte from 0x80 where
+// char is signed (x86-64) and none where it is unsigned (arm64). ParseTQ6
+// keeps such a byte, as an unsigned-char build does, so the line fails to
+// decode. The other case is a first body line of 254 spaces followed by
+// base64 text on the same line, with a shorter line later in the body.
+// OpenSSL reads a line in pieces of at most 254 bytes, takes the spaces alone
+// for the blank line that ends a header, and then fails on the short line
+// (testdata/pem/openssl.txt). ParseTQ6 reads whole lines and does not
+// reproduce those reads, so it sees no header and accepts the block.
 func ParseTQ6(r io.Reader) (*TQ6, error) {
 	src, err := openTQSLData(r)
 	if err != nil {

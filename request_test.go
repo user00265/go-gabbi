@@ -141,8 +141,7 @@ func readRequestFields(t testing.TB, data []byte) []requestField {
 }
 
 // tq5KnownGaps lists golden cases that should pass and do not yet, each with
-// the audit finding that explains it. A later task deletes an entry when it
-// corrects the library.
+// the reason it fails. An entry is deleted when the library is corrected.
 var tq5KnownGaps = map[string]string{}
 
 // tq5Differences lists golden cases where BuildRequest refuses on purpose
@@ -515,7 +514,8 @@ func TestBuildRequestSubjectMatchesOpenSSL(t *testing.T) {
 	}
 }
 
-// TestBuildRequestNonASCIISubject pins decision 3b. TrustedQSL passes the
+// TestBuildRequestNonASCIISubject pins that BuildRequest writes a non-ASCII
+// name as TrustedQSL does, in the encoding below. TrustedQSL passes the
 // UTF-8 name to X509_NAME_add_entry_by_NID as MBSTRING_ASC, which reads it
 // as Latin-1 (openssl_cert.cpp:672-674), so the CSR commonName holds the
 // name's UTF-8 bytes encoded a second time. TQSL_CRQ_NAME keeps the name as
@@ -565,12 +565,11 @@ func TestBuildRequestNonASCIISubject(t *testing.T) {
 	}
 }
 
-// TestBuildRequestLongEmail pins the owner's decision of 2026-12-09.
-// OpenSSL refuses an emailAddress over 128 bytes, TrustedQSL ignores the
-// failure (openssl_cert.cpp:675-677) and writes a request whose CSR has no
-// email while TQSL_CRQ_EMAIL holds it, as the longemail fixture shows
-// (checked in TestBuildRequestTrustedQSLGolden). BuildRequest returns an
-// error for an email over 128 bytes.
+// TestBuildRequestLongEmail: OpenSSL refuses an emailAddress over 128 bytes,
+// and TrustedQSL ignores the failure (openssl_cert.cpp:675-677). It writes a
+// request whose CSR has no email while TQSL_CRQ_EMAIL holds it, as the
+// longemail fixture shows (checked in TestBuildRequestTrustedQSLGolden).
+// BuildRequest returns an error for an email over 128 bytes.
 func TestBuildRequestLongEmail(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
 	for _, n := range []int{128, 129, 180} {

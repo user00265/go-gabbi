@@ -155,7 +155,7 @@ func TestStationUnsetZonesOmitted(t *testing.T) {
 		t.Fatalf("ValidateStation: %v", err)
 	}
 	// Unset CQZ/ITUZ select the [None] item, whose text is empty, so they
-	// are left out (knowledge.md §10.1; location.cpp:3733-3734).
+	// are left out (location.cpp:3733-3734).
 	fs, _, err := cfg.stationFields(st)
 	if err != nil {
 		t.Fatalf("stationFields: %v", err)

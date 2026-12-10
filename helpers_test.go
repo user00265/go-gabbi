@@ -55,8 +55,8 @@ var (
 	testOIDSupersedes   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 12348, 1, 5}
 )
 
-// testSupersededIssuer is the issuer part of the owner's real .5 value
-// (knowledge.md §8.1).
+// testSupersededIssuer is the issuer part of the supersededCertificate
+// value of a real ARRL certificate.
 const testSupersededIssuer = "/C=US/ST=CT/L=Newington/O=American Radio Relay League/" +
 	"OU=Logbook of the World/CN=Logbook of the World Production CA/DC=arrl.org/Email=lotw@arrl.org"
 
@@ -75,8 +75,8 @@ type testCertFields struct {
 	NotAfter time.Time
 }
 
-// defaultTestCertFields returns the field values verified on the owner's
-// real certificate (knowledge.md §8.1), with the callsign KF0TST.
+// defaultTestCertFields returns the field values verified on a real
+// ARRL certificate, with the callsign KF0TST.
 func defaultTestCertFields() testCertFields {
 	return testCertFields{
 		Callsign:     "KF0TST",

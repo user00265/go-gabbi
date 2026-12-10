@@ -38,7 +38,10 @@ const (
 // on (apps/tqsl.cpp:3421-3422). A reply over 1 MiB is also an error wrapping
 // ErrUnexpectedResponse. TrustedQSL sets no limit; the bound is go-gabbi's, so
 // that a server cannot make it hold an unbounded reply. Every error returns the
-// zero CertStatus.
+// zero CertStatus. PCRE2 gives up on some very long replies. TrustedQSL sets
+// its result to "Unknown" before the match and keeps it when the match fails
+// (apps/tqsl.cpp:3958, 3961-3966), so it reports "Unknown" for them;
+// CertStatus reads the status from them.
 func (c *Client) CertStatus(ctx context.Context, serial *big.Int) (CertStatus, error) {
 	if c == nil || c.HTTP == nil {
 		return 0, ErrNoClient

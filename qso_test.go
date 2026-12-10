@@ -365,8 +365,9 @@ func TestNormalizeQSOFreqFix(t *testing.T) {
 // ADIF Number (ADIF 3.1.6, Data Types, Number: "a sequence of one or more
 // Digits representing a decimal number, optionally preceded by a minus sign
 // (ASCII 45) and optionally including a single decimal point (ASCII 46)").
-// This is stricter than tqsl's atof (Ruling AR), except that a value whose
-// atof is 0 is cleared (tqslconvert.cpp:994-995) and never reaches the check.
+// This is stricter than tqsl, which can sign such text as it is, except that a
+// value whose atof is 0 is cleared (tqslconvert.cpp:994-995) and never reaches
+// the check.
 func TestNormalizeQSOFreqGrammar(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
 	// Each value goes in FREQ under BAND 20M, where a FREQ outside 20M is
@@ -432,7 +433,7 @@ func TestNormalizeQSOFreqGrammar(t *testing.T) {
 // FREQ_RX and clears the field when atof of the result is 0, so the QSO goes
 // on with its BAND (tqslconvert.cpp:991-999). Text with a non-zero numeric
 // prefix that is not an ADIF Number would be signed as it is, and go-gabbi
-// rejects it (Ruling AR).
+// rejects it.
 func TestNormalizeQSOFreqZeroIsCleared(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
 	for _, in := range []string{".", "abc", "-"} {

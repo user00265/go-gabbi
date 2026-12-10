@@ -16,6 +16,9 @@ handles HTTP calls using your `*http.Client`: uploading `.tq8` logs and `.tq5`
 requests, checking certificate status, downloading QSL confirmations, and
 fetching user activity.
 
+For a longer explanation of where the library ends and your application
+begins, see the [project wiki](https://github.com/user00265/go-gabbi/wiki).
+
 ## Install
 
 ```sh
@@ -33,10 +36,11 @@ go get github.com/user00265/go-gabbi
 
 ## Configuration
 
-Signing needs the TrustedQSL configuration (`config.xml`, which LoTW
-publishes as `config.tq6`). The library embeds no configuration and has no
-download function. Nothing works until you pass it one, so fetching and
-storing it is your application's job:
+Signing, checking a station and building a certificate request need the
+TrustedQSL configuration (`config.xml`, which LoTW publishes as
+`config.tq6`). Loading certificates, pairing them with keys and verifying
+chains do not. The library embeds no configuration and has no download
+function, so fetching and storing it is your application's job:
 
 1. On startup, load the stored config, if you have one, and pass it to
    `ParseConfig`.

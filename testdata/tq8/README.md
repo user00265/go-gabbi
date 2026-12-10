@@ -87,8 +87,8 @@ and, for a QSO TrustedQSL rejected with its custom error, the error text,
 except the QSOs in `tq8MessageDifferences`. For a case without such errors, the
 golden test signs each run with `Compliant`, then compares the records, the
 report and the duplicate store with the run's `.gabbi`, `.events` and `.db`.
-`tq8KnownGaps` lists the cases that do not pass yet, each with an audit finding
-id.
+`tq8KnownGaps` lists the cases that do not pass yet, each with the reason it
+fails.
 
 `TestFixtureVersionsAgree` checks that 2.8.7 and 2.8.8 gave the same results.
 Events and databases must match byte for byte. Records must match once the

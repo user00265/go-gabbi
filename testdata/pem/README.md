@@ -11,8 +11,8 @@ OpenSSL's reason. Its first line names the OpenSSL version.
 
 `TestFirstPEMCertMatchesOpenSSL` (`tq6_test.go`) feeds each text to
 `firstPEMCert`, and to `ParseTQ6` when XML can carry it unchanged, and
-compares. The one row where go-gabbi differs on purpose is listed in
-`pemDifferences` with its reason.
+compares. The two rows where go-gabbi differs from OpenSSL are listed in
+`pemDifferences` with their reasons.
 
 Regenerate with the command in the comment at the top of `pem.c`. It runs in
 the TrustedQSL 2.8.8 image, which has the OpenSSL headers. Build the program

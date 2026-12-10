@@ -26,6 +26,8 @@ type UserActivity struct {
 
 // UserActivity retrieves activity updated since the supplied time. The format
 // is described at https://lotw.arrl.org/lotw-help/developer-query-lotw-users/.
+// The reply is read up to 64 MiB; a longer one is an error. Upload and
+// CertStatus read up to 1 MiB, and Confirmations returns the stream unread.
 func (c *Client) UserActivity(ctx context.Context, since time.Time) (Activity, error) {
 	req, err := c.request(ctx, http.MethodGet, "/lotw-user-activity.csv", nil, nil)
 	if err != nil {

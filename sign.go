@@ -185,7 +185,11 @@ type Report struct {
 //     Expired certificates (X.509 NotAfter before the UTC date of Now) and
 //     certificates superseded by another one in creds are left out first,
 //     as tqsl's certificate list leaves them out
-//     (openssl_cert.cpp:853-906, 991-1075). No match gives
+//     (openssl_cert.cpp:853-906, 991-1075). The superseded check compares
+//     the issuer text and the full serial of the older certificate;
+//     TrustedQSL compares the serial as a C long and reads one outside it as
+//     -1 (openssl_cert.cpp:1064-1066). The issuer text has the gap in
+//     attribute names that [BuildRequest] describes. No match gives
 //     [ErrCertMismatch], or [ErrDateRange] when one matched all but the
 //     date.
 //  6. The QSO is signed. Any tCERT or tSTATION record it needs is written

@@ -1106,7 +1106,7 @@ func TestWriterDuplicateKeepsPreamble(t *testing.T) {
 	// writes each as soon as it is returned. The duplicate check comes after
 	// signing (tqslconvert.cpp:1842-1849), so a duplicate under -a compliant
 	// leaves its tCERT and tSTATION in the file and the UIDs advanced. This
-	// is how Sign (Task 7) drives prepare and commit.
+	// is how Sign drives prepare and commit.
 	var buf bytes.Buffer
 	wr := newTestWriter(t, &buf)
 	credA := newTestCredential(t)
@@ -1288,7 +1288,7 @@ func TestStationErrorField(t *testing.T) {
 
 // TestIdentRejectsControlAndMarkup: Program and Version go into the ident
 // as they are, so a control byte, a byte above 0x7E, or '<' or '>' could
-// fake a record for a reader that scans tags or lines (audit C-8).
+// fake a record for a reader that scans tags or lines.
 // TrustedQSL's program name is a constant (apps/tqsl.cpp:2090).
 func TestIdentRejectsControlAndMarkup(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")

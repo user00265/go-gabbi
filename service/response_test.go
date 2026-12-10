@@ -31,11 +31,11 @@ func errorClass(err error) string {
 	return "other: " + err.Error()
 }
 
-// TestParseUploadResponseMatchesTrustedQSL holds the cases the audit found.
-// Each follows apps/tqsl.cpp:3243-3305 with the default patterns of
-// apps/tqsl_prefs.h:71-73, compiled the way wxWidgets 3.2 does (dot matches
-// a newline). TestParseResponsesMatchTrustedQSL checks the same behavior
-// against PCRE2.
+// TestParseUploadResponseMatchesTrustedQSL holds hand-written upload replies
+// and their outcomes. Each follows apps/tqsl.cpp:3243-3305 with the default
+// patterns of apps/tqsl_prefs.h:71-73, compiled the way wxWidgets 3.2 does
+// (dot matches a newline). TestParseResponsesMatchTrustedQSL checks the same
+// behavior against PCRE2.
 func TestParseUploadResponseMatchesTrustedQSL(t *testing.T) {
 	const (
 		accepted = "<!-- .UPL. accepted -->\n"
@@ -507,7 +507,7 @@ func TestParseResponsesMatchTrustedQSL(t *testing.T) {
 			t.Errorf("differencesFromTrustedQSL names %q, which is not an oracle row", label)
 		}
 	}
-	// Rows the audit asked for, by name.
+	// These rows must exist, by name.
 	for _, label := range []string{
 		"up-message-greedy-two-comments", "up-message-multiline-indented", "up-message-crlf",
 		"up-message-tab-indented", "up-message-only", "up-status-wildcard-dots",

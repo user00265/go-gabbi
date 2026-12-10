@@ -18,19 +18,22 @@ import (
 )
 
 // tq8KnownGaps lists golden cases that should pass and do not yet, each with
-// the audit finding that explains it. A later task deletes an entry when it
-// corrects the library.
+// the reason it fails. An entry is deleted when the library is corrected.
 var tq8KnownGaps = map[string]string{}
 
 // tq8StoreDifferences lists the cases whose duplicate store go-gabbi keeps
-// differently from TrustedQSL on purpose (owner decision 1, see DupeStore).
-// The golden test compares only their first run's records and outcomes.
+// differently from TrustedQSL on purpose (see DupeStore). Each value is the
+// reason. The golden test compares only their first run's records and outcomes.
 // TestSignDupeStoreAgainstTrustedQSL asserts their stores and later runs.
 var tq8StoreDifferences = map[string]string{
-	"dupe-gained":         "C-1",
-	"dupe-lost":           "C-1",
-	"dupe-legacy":         "C-2",
-	"dupe-legacy-current": "C-2",
+	"dupe-gained": "the station gained a field: go-gabbi signs the QSO and replaces its row, so the next run reports a duplicate; " +
+		"TrustedQSL signs it again on every run and keeps the old row",
+	"dupe-lost": "the station lost a field: go-gabbi signs the QSO and replaces its row, so the next run reports a duplicate; " +
+		"TrustedQSL signs it again on every run and keeps the old row",
+	"dupe-legacy": "a legacy key matches: go-gabbi deletes the legacy row and stores the current key; " +
+		"TrustedQSL keeps the legacy row and adds the current key",
+	"dupe-legacy-current": "legacy and current keys are both stored: go-gabbi deletes the legacy row and replaces the current row; " +
+		"TrustedQSL keeps the legacy row and leaves the current row's old details",
 }
 
 // tq8Exception names one QSO of a case by its 0-based input index.
@@ -277,7 +280,7 @@ func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
 // its insert is INSERT OR IGNORE (484). So a QSO whose station only gained
 // or lost a field is signed again on every run, and a legacy row stays.
 // go-gabbi deletes and replaces, as the comment at tqslconvert.cpp:1940
-// says was intended: owner decision 1, documented on DupeStore.
+// says was intended, as DupeStore documents.
 func TestSignDupeStoreAgainstTrustedQSL(t *testing.T) {
 	const (
 		key    = "KF0TST20MW1AW14.250CW2026-11-0115:30:00Z"
@@ -407,7 +410,7 @@ func TestSignDupeStoreAgainstTrustedQSL(t *testing.T) {
 // TestSignDeferredStationMatchesTrustedQSL: a chained mode map whose second
 // step fails. TrustedQSL returns the tCERT, fails the repeated mode mapping,
 // and owes the tSTATION to the next QSO, where it carries that QSO's
-// CERT_UID (tqslconvert.cpp:1571-1576, 1408-1437, 1813-1816; audit C-4).
+// CERT_UID (tqslconvert.cpp:1571-1576, 1408-1437, 1813-1816).
 func TestSignDeferredStationMatchesTrustedQSL(t *testing.T) {
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {

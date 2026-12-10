@@ -15,7 +15,7 @@ import (
 // https://sourceforge.net/p/trustedqsl/tqsl/ci/9b301538a7b8b2766917ef23d344840686138e1f/tree/
 // Config line numbers refer to testdata/config-11.35.xml (TrustedQSL's src/config.xml).
 
-// workedQSO is the QSO of knowledge.md §2.4, already normalized.
+// workedQSO is a QSO with W1AW on 20M SSB at 14.250 MHz, already normalized.
 func workedQSO() QSO {
 	return QSO{
 		Call: "W1AW",
@@ -115,7 +115,7 @@ func TestSignDataTimeUTC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignData: %v", err)
 	}
-	// QSO_DATE and QSO_TIME are UTC (knowledge.md §4); the format is from
+	// QSO_DATE and QSO_TIME are UTC; the format is from
 	// tqsl_convertDateToText and tqsl_convertTimeToText
 	// (location.cpp:3797-3802).
 	if !strings.HasSuffix(got, "2026-11-0115:30:00Z") {

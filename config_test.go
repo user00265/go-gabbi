@@ -192,7 +192,7 @@ func TestParseConfigEquivalent(t *testing.T) {
 		t.Error("a table is empty, so the comparison proves nothing")
 	}
 
-	// knowledge.md §10.1.3: 11.35 adds RS95S (config.xml:7814).
+	// 11.35 adds the satellite RS95S (config.xml:7814) to what 11.34 holds.
 	if !c35.hasSatellite("RS95S") {
 		t.Error("11.35 hasSatellite(RS95S) = false, want true")
 	}

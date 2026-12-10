@@ -31,7 +31,8 @@ func findExtension(c *x509.Certificate, oid []int) ([]byte, bool) {
 
 // TestTestCertRawExtensions proves the test helper writes ARRL's raw
 // encoding: the extension's OCTET STRING holds the ASCII bytes directly, not
-// a DER-wrapped string (knowledge.md §8).
+// a DER-wrapped string, as TrustedQSL reads it (tqsl_get_cert_ext,
+// openssl_cert.cpp:5414-5466).
 func TestTestCertRawExtensions(t *testing.T) {
 	p := newTestPKI(t)
 	f := defaultTestCertFields()
@@ -935,7 +936,8 @@ func FuzzLoadPKCS12(f *testing.F) {
 	f.Add(encodeP12(f, pkcs12.Passwordless, p.Key, p.Leaf, cas, ""), "")
 	f.Add(encodeP12(f, pkcs12.Passwordless, p.Key, p.Leaf, cas, ""), "spare")
 	// Invariant: no panic, and either a non-nil error or a complete
-	// credential. Errors need not wrap a gabbi sentinel (Ruling L).
+	// credential. A decoding failure wraps go-pkcs12's own error and no gabbi
+	// sentinel, so errors need not wrap one.
 	f.Fuzz(func(t *testing.T, data []byte, password string) {
 		cred, chain, err := LoadPKCS12(data, password)
 		if err != nil {

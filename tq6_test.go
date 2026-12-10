@@ -272,9 +272,9 @@ func tq6BombStream(t testing.TB, open string) []byte {
 	return gzipBytes(t, buf.Bytes())
 }
 
-// Ruling D1-a: a root or CA that fails to parse is an error. TQSL only logs
-// it (location.cpp:4314-4325); a user cert failure fails the import there
-// too (4329-4333). A file whose root is not <tqsldata> is a syntax error
+// TestParseTQ6Errors: a root or CA that fails to parse is an error. TQSL only
+// logs it (location.cpp:4314-4325); a user cert failure fails the import
+// there too (4329-4333). A file whose root is not <tqsldata> is a syntax error
 // (4302-4306).
 func TestParseTQ6Errors(t *testing.T) {
 	p := newTQ6PKI(t)
@@ -356,8 +356,8 @@ func TestParseTQ6ReadError(t *testing.T) {
 }
 
 // pemDifferences holds the rows of testdata/pem/openssl.txt where
-// firstPEMCert differs from PEM_read_bio_X509 on purpose, by label, with
-// firstPEMCert's result.
+// firstPEMCert differs from PEM_read_bio_X509, by label, with firstPEMCert's
+// result.
 var pemDifferences = map[string]string{
 	// With PEM_FLAG_EAY_COMPATIBLE, OpenSSL strips trailing bytes that
 	// compare <= ' ' as char (pem_lib.c, sanitize_line). Where char is
@@ -369,7 +369,8 @@ var pemDifferences = map[string]string{
 	// get_header_and_data reads at most 254 bytes at a time (pem_lib.c,
 	// LINESIZE), so 254 spaces read alone count as a blank line, the
 	// following lines are data, and the short line then fails. pemHeader
-	// reads whole lines and finds no blank line.
+	// reads whole lines and finds no blank line, so firstPEMCert accepts the
+	// text where OpenSSL fails. It does not reproduce the 254-byte reads.
 	"254 spaces before the first body line, short line inside": "OK",
 }
 
@@ -459,8 +460,8 @@ func TestParseTQ6RejectsUndecodableCertificate(t *testing.T) {
 	}
 }
 
-// Ruling D1-b: a file with no usercert is valid. TQSL needs at least one
-// certificate element of any kind (foundcerts, location.cpp:4312) or a
+// TestParseTQ6NoUsers: a file with no usercert is valid. TQSL needs at least
+// one certificate element of any kind (foundcerts, location.cpp:4312) or a
 // config.
 func TestParseTQ6NoUsers(t *testing.T) {
 	p := newTQ6PKI(t)

@@ -53,10 +53,10 @@ A key with nothing after it is an empty string. The provider is always
 
 `TestBuildRequestTrustedQSLGolden` builds every case with `BuildRequest` for
 every version in `fixtureVersions()` and compares the result with the fixture.
-`tq5KnownGaps` lists the cases that do not pass yet, each with an audit finding
-id. A fixture's ident reads `TQSL: VERSION, Lib: VVERSION`. The test passes
-that program and version, and replaces the library version in its own output
-with the fixture's.
+`tq5KnownGaps` lists the cases that do not pass yet, each with the reason it
+fails. A fixture's ident reads `TQSL: VERSION, Lib: VVERSION`. The test
+passes that program and version, and replaces the library version in its own
+output with the fixture's.
 
 `TestFixtureVersionsAgree` checks that the two versions agree. The CSR values
 differ between runs because the keys do, so it compares the CSR subject and

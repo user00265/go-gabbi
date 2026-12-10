@@ -90,9 +90,11 @@ type Superseded struct {
 // one to sign with (tqslconvert.cpp:588-593). A DXCC value longer than 39
 // bytes is an error too: TrustedQSL cannot read it
 // (openssl_cert.cpp:2066-2090), and its certificate search for that QSO then
-// ends without a match (tqslconvert.cpp:583-584). DXCC values must be
-// non-negative decimal integers, which is stricter than TrustedQSL's C
-// integer parsing.
+// ends without a match (tqslconvert.cpp:583-584). A DXCC value is read
+// as strtol reads it (openssl_cert.cpp:2083-2088): leading white space, an
+// optional sign, and any text after the digits is ignored. It is stricter only
+// in needing at least one digit and in refusing a negative or out-of-range
+// value, which strtol would return or clamp.
 //
 // The superseded value never causes an error; see [Superseded]. A value
 // longer than 254 bytes leaves Supersedes nil, because TrustedQSL cannot
@@ -161,8 +163,8 @@ func checkNames(c *x509.Certificate) error {
 // (openssl_cert.cpp:2083-2088), which skips leading white space, takes an
 // optional sign and stops at the first non-digit. This parse keeps those
 // leading-number rules but is stricter: it requires at least one digit and
-// rejects negative and out-of-range numbers instead of returning 0 or
-// clamping.
+// rejects negative and out-of-range numbers, which strtol would return or
+// clamp.
 func parseDXCC(s string) (int, error) {
 	i := 0
 	for i < len(s) && isCSpace(s[i]) {

@@ -236,8 +236,8 @@ func TestSignSelectsCert(t *testing.T) {
 }
 
 // newARRLNamedCA returns a self-signed CA whose subject, written in
-// OpenSSL's one-line form, is the issuer in the owner's real .5 value
-// (knowledge.md §8.1), with emailAddress where ARRL writes Email.
+// OpenSSL's one-line form, is the issuer in the supersededCertificate value
+// of a real ARRL certificate, with emailAddress where ARRL writes Email.
 func newARRLNamedCA(t *testing.T) (*x509.Certificate, *rsa.PrivateKey) {
 	t.Helper()
 	key := newTestKeyBits(t, 2048)
@@ -634,7 +634,7 @@ func TestSignDupes(t *testing.T) {
 	del := func(k string) string { return "del " + k }
 	// The outcomes below follow TrustedQSL (tqslconvert.cpp:1842-1966). The
 	// store calls and contents are go-gabbi's own on the update and legacy
-	// paths (owner decision 1, see DupeStore): there TrustedQSL's delete
+	// paths (see DupeStore): there TrustedQSL's delete
 	// fails (513, ignored at 1853 and 1941) and its insert is INSERT OR
 	// IGNORE (484), so it never changes a row.
 	// TestSignDupeStoreAgainstTrustedQSL shows both side by side.
@@ -690,7 +690,7 @@ func TestSignDupes(t *testing.T) {
 		{
 			// The station lost US_PARK. Only old fields are looked up in
 			// the new list (1917-1930), and a missing one is not a
-			// change, so the QSO is signed again (knowledge.md §6).
+			// change, so the QSO is signed again.
 			// go-gabbi replaces the row; TrustedQSL keeps the old one
 			// (dupe-lost fixture).
 			name: "f station loses a field, go-gabbi replaces the row", st: usStation(),
@@ -1099,7 +1099,7 @@ func TestSignStoreError(t *testing.T) {
 	// the QSO and goes on (apps/tqsl.cpp:2491-2524). The delete case is
 	// go-gabbi's own: TrustedQSL's delete always fails and is ignored
 	// (tqslconvert.cpp:513, 1853, 1941), while go-gabbi's Delete on the
-	// update path is real (owner decision 1) and its error stops the run.
+	// update path is real (see DupeStore) and its error stops the run.
 	cred := newTestCredential(t)
 	for _, tt := range []struct {
 		name string
@@ -1179,7 +1179,7 @@ func TestSignNilArguments(t *testing.T) {
 }
 
 // TestSignBadCredential: Sign checks every credential before the first QSO
-// (Ruling AS), so a bad one stops the run with nothing written and Commit
+// (see Sign), so a bad one stops the run with nothing written and Commit
 // false, whatever its position.
 func TestSignBadCredential(t *testing.T) {
 	good := newTestCredential(t)
