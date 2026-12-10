@@ -12,6 +12,11 @@ var (
 	// supplied password, usually because a password was set on export.
 	ErrPassword = errors.New("gabbi: incorrect or missing PKCS#12 password")
 
+	// ErrUnprotected means a PKCS#12 file has no MAC, so its contents
+	// cannot be checked against a password. TrustedQSL always writes a MAC
+	// and reports a file without one as a wrong password.
+	ErrUnprotected = errors.New("gabbi: PKCS#12 file has no MAC")
+
 	// ErrNoCertificate means the input held no callsign certificate.
 	ErrNoCertificate = errors.New("gabbi: no certificate found")
 

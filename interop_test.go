@@ -368,4 +368,41 @@ func TestInteropVerify(t *testing.T) {
 	if !slices.Equal(contactModes, wantModes) {
 		t.Errorf("tCONTACT modes = %v, want %v", contactModes, wantModes)
 	}
+
+	// Check D wrote cert 2 as TrustedQSL exports it, with an empty
+	// password. LoadPKCS12 must read it to the same credential and CA
+	// certificates as go-gabbi's own cert2.p12.
+	readP12 := func(name string) (Credential, []*x509.Certificate) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		cred, chain, err := LoadPKCS12(data, "")
+		if err != nil {
+			t.Fatalf("LoadPKCS12(%s): %v", name, err)
+		}
+		return cred, chain
+	}
+	tqslCred, tqslChain := readP12("tqsl-export.p12")
+	goCred, goChain := readP12("cert2.p12")
+	if tqslCred.Cert.Callsign != "KF0TST" || tqslCred.Cert.DXCC != 291 {
+		t.Errorf("TrustedQSL export: callsign %q, DXCC %d, want KF0TST, 291", tqslCred.Cert.Callsign, tqslCred.Cert.DXCC)
+	}
+	if !tqslCred.Cert.X509.Equal(goCred.Cert.X509) {
+		t.Error("TrustedQSL export holds a different certificate from cert2.p12")
+	}
+	tqslKey, ok1 := tqslCred.Signer.(*rsa.PrivateKey)
+	goKey, ok2 := goCred.Signer.(*rsa.PrivateKey)
+	if !ok1 || !ok2 || !tqslKey.Equal(goKey) {
+		t.Error("TrustedQSL export holds a different private key from cert2.p12")
+	}
+	if len(tqslChain) != len(goChain) {
+		t.Fatalf("TrustedQSL export has %d CA certificates, cert2.p12 has %d", len(tqslChain), len(goChain))
+	}
+	for _, c := range tqslChain {
+		if !slices.ContainsFunc(goChain, c.Equal) {
+			t.Errorf("TrustedQSL export holds %q, which cert2.p12 does not", c.Subject.CommonName)
+		}
+	}
 }

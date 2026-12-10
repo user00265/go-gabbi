@@ -116,4 +116,5 @@ and non-empty passwords, `.tq6` certificate store restoration,
 superseded-certificate exclusion, `MFSK`/`FT4` submode mapping, and
 byte-for-byte `SIGNDATA` and `SIGN_LOTW_V2.0` parity. It also has TrustedQSL
 export `cert2.p12` with an empty password to `tqsl-export.p12` in the work
-directory.
+directory, and `TestInteropVerify` checks that `LoadPKCS12` reads that file to
+the same certificate, key and CA certificates as `cert2.p12`.

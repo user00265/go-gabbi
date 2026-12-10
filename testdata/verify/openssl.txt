@@ -1,0 +1,19 @@
+# OpenSSL 3.6.5 29 Sep 2026 (Library: OpenSSL 3.6.5 29 Sep 2026), gcc (Debian 16.2.0-5) 16.2.0
+0a	b6dc0911164d9c51	2023-06-29T15:00:18Z	FAIL	certificate is not yet valid or the system clock is incorrect
+0a	b6dc0911164d9c51	2023-06-29T15:00:19Z	OK	ok
+0a	b6dc0911164d9c51	2026-12-09T00:00:00Z	OK	ok
+0a	b6dc0911164d9c51	2027-06-29T15:00:19Z	OK	certificate has expired
+0a	b6dc0911164d9c51	2027-06-29T15:00:20Z	OK	certificate has expired
+0a	b6dc0911164d9c51	2027-07-01T00:00:00Z	OK	certificate has expired
+0a	b6dc0911164d9c51	2033-06-25T12:28:35Z	OK	certificate has expired
+0a	b6dc0911164d9c51	2033-06-25T12:28:36Z	OK	certificate has expired
+0a	b6dc0911164d9c51	2034-01-01T00:00:00Z	OK	certificate has expired
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2019-06-19T14:17:57Z	FAIL	certificate is not yet valid or the system clock is incorrect
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2019-06-19T14:17:58Z	OK	ok
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2022-01-01T00:00:00Z	OK	ok
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2023-06-19T14:17:59Z	OK	certificate has expired
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2025-06-06T15:34:29Z	OK	certificate has expired
+577d40a73374699002690b7b146076e8cbb9b789	83ff0d4bede0cb43	2026-12-09T00:00:00Z	OK	certificate has expired
+0a	83ff0d4bede0cb43	2026-12-09T00:00:00Z	FAIL	unable to get local issuer certificate
+577d40a73374699002690b7b146076e8cbb9b789	b6dc0911164d9c51	2026-12-09T00:00:00Z	FAIL	unable to get local issuer certificate
+577d40a73374699002690b7b146076e8cbb9b789	b6dc0911164d9c51	2022-01-01T00:00:00Z	FAIL	unable to get local issuer certificate

@@ -10,6 +10,12 @@ import (
 
 // VerifyOptions controls certificate validity checks. Its zero value verifies
 // every certificate at the current time without allowing expired certificates.
+//
+// Setting both AllowExpiredCA and AllowExpiredLeaf reproduces TrustedQSL,
+// which accepts an expired certificate at any depth when it imports a CA or
+// user certificate and when it exports a .p12 (tqsl_expired_is_ok,
+// openssl_cert.cpp:4335-4341). Not-yet-valid certificates, bad signatures
+// and missing issuers stay fatal in both.
 type VerifyOptions struct {
 	// Now is the verification time. Zero uses the current time.
 	Now time.Time
@@ -25,8 +31,20 @@ type VerifyOptions struct {
 // expiry options affect validity dates only, not signatures or constraints.
 // Failure details identify a candidate chain's depth when available. Other
 // failures report that depth is unavailable and retain the X.509 error.
-// Go's X.509 verifier rejects SHA-1-signed certificates and does not check
-// revocation.
+// No other function in this module calls VerifyChain, so [ParseTQ6],
+// [Pair], [LoadPKCS12] and [Sign] do not check chains.
+//
+// The defaults are stricter than TrustedQSL; see [VerifyOptions] for the
+// settings that match it. ARRL's 2023 Production CA expires at 2027-06-29
+// 15:00:19 UTC, and a certificate it issued may still be within its own
+// validity period after that; with the defaults such a chain fails. Go's
+// verifier rejects SHA-1-signed certificates and does not check revocation.
+// Go's parser, which VerifyChain runs on every certificate again, rejects
+// certificates OpenSSL reads: a negative serial number (unless the program
+// runs with GODEBUG=x509negativeserial=1), and a name holding a
+// PrintableString with a character such as '@', an IA5String with a byte
+// above 0x7F, a NumericString with a letter, or a BMPString with U+FFFE,
+// U+FFFF or U+FDD0 to U+FDEF.
 //
 // Public ARRL certificate SHA-256 fingerprints of DER certificates, for
 // callers choosing to pin certificates, are:
@@ -38,8 +56,8 @@ type VerifyOptions struct {
 //   - Production CA ending B789: a689d0b4edc4f1afdd2c62c501c8136e1f354c9d7ded064d91c9d62af8bdec93
 //   - Production CA 0A, SKI B6:8E:C8:49:C4:0B:4A:DC:15:2B:FE:FF:CA:D2:54:94:06:2A:E8:BC: 98ea7dc6b14d8ea6a5b726830d45e2b5a5e0ed5b5db9b126e8ad132d335d9a8c
 //
-// Production CA 0A is an intermediate, not a root. Its expiry is 2027-06-29.
-// The caller chooses which certificates to trust.
+// Production CA 0A is an intermediate, not a root. It expires at 2027-06-29
+// 15:00:19 UTC. The caller chooses which certificates to trust.
 func VerifyChain(leaf *x509.Certificate, intermediates, roots []*x509.Certificate, opt VerifyOptions) ([]*x509.Certificate, error) {
 	now := opt.Now
 	if now.IsZero() {

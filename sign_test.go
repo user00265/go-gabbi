@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -326,6 +328,125 @@ func TestSignSupersededSkipped(t *testing.T) {
 				t.Errorf("signed with the wrong certificate (want old = %v)", tt.wantOld)
 			}
 		})
+	}
+}
+
+// TestSupersededComparesLikeTrustedQSL checks supersededBy against
+// tqsl_isCertificateSuperceded (openssl_cert.cpp:991-1075). TrustedQSL puts
+// each supercededCertificate value from its certificate store in a set, as
+// read and with its first "/Email" changed to "/emailAddress"
+// (1037-1053), and the certificate is superseded when
+// X509_NAME_oneline(issuer) + ";" + "%ld" of ASN1_INTEGER_get(serial) is in
+// that set (1057-1068). The store holds the certificate itself, so a value
+// naming its own certificate counts. One difference is deliberate: TrustedQSL
+// takes the serial from ASN1_INTEGER_get (1826) and prints it with %ld
+// (1064-1066) without checking for its -1 error result. Run on OpenSSL 3.6.5
+// in the TrustedQSL 2.8.8 image, ASN1_INTEGER_get gave 9223372036854775807
+// for that serial and -1 for 9223372036854775808. go-gabbi compares the full
+// decimal serial instead.
+func TestSupersededComparesLikeTrustedQSL(t *testing.T) {
+	name := func(t *testing.T, rdns pkix.RDNSequence) []byte {
+		t.Helper()
+		raw, err := asn1.Marshal(rdns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	cn := func(v string) []pkix.AttributeTypeAndValue {
+		return []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 3}, Value: v}}
+	}
+	arrl, _ := newARRLNamedCA(t)
+	slash := name(t, pkix.RDNSequence{cn("A/B+C")})
+	email := func(v string) []pkix.AttributeTypeAndValue {
+		return []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1}, Value: v}}
+	}
+	twoEmails := name(t, pkix.RDNSequence{email("a"), email("b")})
+	long := name(t, pkix.RDNSequence{cn(strings.Repeat("a", 200)), cn(strings.Repeat("b", 100))})
+	tooBig := new(big.Int).Lsh(big.NewInt(1), 63)
+	bits160 := new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 159), big.NewInt(1))
+	const arrlEmail = "/C=US/ST=CT/L=Newington/O=American Radio Relay League/OU=Logbook of the World/" +
+		"CN=Logbook of the World Production CA/DC=arrl.org/Email=lotw@arrl.org"
+	const arrlOneline = "/C=US/ST=CT/L=Newington/O=American Radio Relay League/OU=Logbook of the World/" +
+		"CN=Logbook of the World Production CA/DC=arrl.org/emailAddress=lotw@arrl.org"
+
+	tests := []struct {
+		name   string
+		issuer []byte
+		serial *big.Int
+		raw    string
+		want   bool
+	}{
+		{"ARRL's /Email form", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";724071", true},
+		{"OpenSSL's /emailAddress form", arrl.RawSubject, big.NewInt(724071), arrlOneline + ";724071", true},
+		{"other serial", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";724072", false},
+		{"leading zero", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";0724071", false},
+		{"trailing space", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";724071 ", false},
+		{"trailing CRLF", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";724071\r\n", false},
+		// string sup = buf stops at a NUL (1039-1040).
+		{"NUL ends the value", arrl.RawSubject, big.NewInt(724071), arrlEmail + ";724071\x00junk", true},
+		{"first /Email replaced", twoEmails, big.NewInt(7), "/Email=a/emailAddress=b;7", true},
+		{"second /Email not replaced", twoEmails, big.NewInt(7), "/Email=a/Email=b;7", false},
+		{"escaped slash and plus", slash, big.NewInt(7), `/CN=A\/B\+C;7`, true},
+		{"unescaped slash and plus", slash, big.NewInt(7), "/CN=A/B+C;7", false},
+		// X509_NAME_oneline stops before the entry that does not fit the
+		// 256-byte buffer (x509_obj.c; testdata/oneline/openssl.txt).
+		{"issuer cut at 255 characters", long, big.NewInt(7), "/CN=" + strings.Repeat("a", 200) + ";7", true},
+		{"whole over-long issuer", long, big.NewInt(7), "/CN=" + strings.Repeat("a", 200) + "/CN=" + strings.Repeat("b", 100) + ";7", false},
+		{"largest long", arrl.RawSubject, big.NewInt(math.MaxInt64), arrlEmail + ";9223372036854775807", true},
+		// TrustedQSL compares ";-1" for the next four serials, so it does
+		// not supersede on the full serial and does on -1 (1826, 1064-1066).
+		{"2^63 named in full", arrl.RawSubject, tooBig, arrlEmail + ";9223372036854775808", true},
+		{"2^63 named as -1", arrl.RawSubject, tooBig, arrlEmail + ";-1", false},
+		{"160-bit serial named in full", arrl.RawSubject, bits160, arrlEmail + ";" + bits160.String(), true},
+		{"160-bit serial named as -1", arrl.RawSubject, bits160, arrlEmail + ";-1", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := &Certificate{X509: &x509.Certificate{RawIssuer: tt.issuer, SerialNumber: tt.serial}}
+			newer := &Certificate{X509: &x509.Certificate{}, Supersedes: &Superseded{Raw: tt.raw}}
+			creds := []Credential{{Cert: old}, {Cert: newer}}
+			if got := supersededBy(old, creds); got != tt.want {
+				t.Errorf("supersededBy = %v, want %v (issuer %q)", got, tt.want, onelineName(tt.issuer))
+			}
+		})
+	}
+
+	t.Run("names itself", func(t *testing.T) {
+		self := &Certificate{
+			X509:       &x509.Certificate{RawIssuer: arrl.RawSubject, SerialNumber: big.NewInt(5)},
+			Supersedes: &Superseded{Raw: arrlEmail + ";5"},
+		}
+		if !supersededBy(self, []Credential{{Cert: self}}) {
+			t.Error("a certificate whose extension names itself is not superseded")
+		}
+	})
+}
+
+// TestSupersededEmptyIssuer checks the two ways an issuer can print as ""
+// with ";5" as another certificate's extension value. TrustedQSL compares
+// "" + ";5" (openssl_cert.cpp:1057-1068). For an empty name, which OpenSSL
+// decodes, that supersedes serial 5, in TrustedQSL and here. For a name
+// OpenSSL cannot decode, d2i_X509 fails and TrustedQSL never has the
+// certificate, so ParseCertificate refuses it and no credential exists for
+// ";5" to match.
+func TestSupersededEmptyIssuer(t *testing.T) {
+	empty, out := onelineOracleName(t, "empty name")
+	if out != "" {
+		t.Fatalf("oracle row empty name = %q, want empty", out)
+	}
+	c, err := ParseCertificate(certWithNames(t, empty, nil, 5))
+	if err != nil {
+		t.Fatalf("ParseCertificate with an empty issuer: %v", err)
+	}
+	newer := &Certificate{X509: &x509.Certificate{}, Supersedes: &Superseded{Raw: ";5"}}
+	if !supersededBy(c, []Credential{{Cert: c}, {Cert: newer}}) {
+		t.Error("empty issuer, serial 5: not superseded by \";5\"")
+	}
+
+	integer, _ := onelineOracleName(t, "INTEGER 5")
+	if _, err := ParseCertificate(certWithNames(t, integer, nil, 5)); !errors.Is(err, ErrNoCertificate) {
+		t.Errorf("undecodable issuer, serial 5: ParseCertificate = %v, want ErrNoCertificate", err)
 	}
 }
 
@@ -1110,6 +1231,104 @@ func TestOnelineName(t *testing.T) {
 	if got := onelineName([]byte{0xff}); got != "" {
 		t.Errorf("onelineName(garbage) = %q, want empty", got)
 	}
+}
+
+// onelineDifferences holds the rows of testdata/oneline/openssl.txt where
+// onelineName differs from X509_NAME_oneline, by label, with what
+// onelineName gives.
+var onelineDifferences = map[string]string{
+	// Both attribute types have names in OpenSSL's object table but not in
+	// shortName.
+	"short names OpenSSL knows beyond go-gabbi's table": "/2.5.4.15=bc/1.2.840.113549.1.9.2=un",
+	// onelineName reads DER only. Go's x509 parser rejects these lengths
+	// too, so no parsed certificate holds such a name.
+	"non-minimal length":                       "",
+	"indefinite-length constructed UTF8String": "",
+	// encoding/asn1 rejects an OID arc above 2^31-1; so does Go's x509
+	// parser.
+	"OID arc of 2^31": "",
+}
+
+// TestOnelineNameMatchesOpenSSL compares onelineName with the output of
+// testdata/oneline/oneline.c, which runs OpenSSL's X509_NAME_oneline with
+// TrustedQSL's 256-byte buffer on each name. A name OpenSSL cannot decode
+// ("d2i failed") must give "".
+func TestOnelineNameMatchesOpenSSL(t *testing.T) {
+	label, n := "", 0
+	seen := map[string]bool{}
+	got := map[string]string{}
+	for i, line := range strings.Split(string(readTestdata(t, "oneline/openssl.txt")), "\n") {
+		if strings.HasPrefix(line, "# ") {
+			label = line[2:]
+			continue
+		}
+		if line == "" {
+			continue
+		}
+		hexDER, want, ok := strings.Cut(line, "\t")
+		der, err := hex.DecodeString(hexDER)
+		if !ok || err != nil || want == "NULL" {
+			t.Fatalf("testdata/oneline/openssl.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		if want == "d2i failed" {
+			want = ""
+		}
+		got[label] = onelineName(der)
+		if d, ok := onelineDifferences[label]; ok {
+			seen[label] = true
+			if got[label] == want {
+				t.Errorf("%s: onelineName now matches OpenSSL (%q); remove it from onelineDifferences", label, want)
+			} else if got[label] != d {
+				t.Errorf("%s: onelineName = %q, want the recorded difference %q (OpenSSL %q)", label, got[label], d, want)
+			}
+			continue
+		}
+		if got[label] != want {
+			t.Errorf("%s: onelineName = %q, OpenSSL %q", label, got[label], want)
+		}
+	}
+	if n < 80 {
+		t.Fatalf("read %d names, want at least 80", n)
+	}
+	for l := range onelineDifferences {
+		if !seen[l] {
+			t.Errorf("difference %q has no row in openssl.txt", l)
+		}
+	}
+	// The cases this test exists for, by name.
+	for l, want := range map[string]string{
+		"slash and plus in a value":    `/CN=A\/B\+C`,
+		"two-entry RDN then a new RDN": "/CN=A+O=B/OU=C",
+		"INTEGER 5":                    "",
+	} {
+		if got[l] != want {
+			t.Errorf("%s: onelineName = %q, want %q", l, got[l], want)
+		}
+	}
+}
+
+// FuzzOnelineName checks that onelineName never panics and always gives
+// printable ASCII that fits TrustedQSL's 256-byte buffer.
+func FuzzOnelineName(f *testing.F) {
+	for _, line := range strings.Split(string(readTestdata(f, "oneline/openssl.txt")), "\n") {
+		if h, _, ok := strings.Cut(line, "\t"); ok && !strings.HasPrefix(line, "#") {
+			if der, err := hex.DecodeString(h); err == nil {
+				f.Add(der)
+			}
+		}
+	}
+	f.Fuzz(func(t *testing.T, der []byte) {
+		s := onelineName(der)
+		if len(s) > 255 {
+			t.Fatalf("onelineName = %d bytes, want at most 255", len(s))
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < ' ' || s[i] > '~' {
+				t.Fatalf("onelineName = %q holds byte %#x", s, s[i])
+			}
+		}
+	})
 }
 
 func TestSignValueCheckBeforeCertLookup(t *testing.T) {

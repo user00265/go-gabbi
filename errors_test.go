@@ -74,7 +74,7 @@ func TestQSOErrorMessage(t *testing.T) {
 
 func TestSentinelPrefix(t *testing.T) {
 	sentinels := []error{
-		ErrPassword, ErrNoCertificate, ErrNoKey, ErrUnsupportedKey, ErrCertMismatch,
+		ErrPassword, ErrUnprotected, ErrNoCertificate, ErrNoKey, ErrUnsupportedKey, ErrCertMismatch,
 		ErrDateRange, ErrInvalidDate, ErrExpired, ErrInvalidQSO, ErrInvalidStation, ErrConfig,
 		ErrConfigOutdated, ErrDuplicate, ErrNoQSOs, ErrRestart,
 	}

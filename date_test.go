@@ -1,7 +1,9 @@
 package gabbi
 
 import (
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,6 +55,81 @@ func TestParseDate(t *testing.T) {
 				t.Fatalf("ParseDate(%q) = %+v, want %+v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+// initDateDifferences holds the inputs of testdata/initdate/tqsl-2.8.8.txt
+// where initDate differs from tqsl_initDate on purpose, with initDate's
+// result. tqsl_initDate stores each strtol result, a C long, in an int
+// without a check (tqsllib.cpp:966-983), so a part outside int32 keeps its
+// low 32 bits and can land in range. initDate does not narrow, and the range
+// checks reject such a part.
+var initDateDifferences = map[string]string{
+	"4294969316-01-01":             "error", // TrustedQSL: 2020-01-01
+	"2020-4294967297-01":           "error", // TrustedQSL: 2020-01-01
+	"2020-01-4294967297":           "error", // TrustedQSL: 2020-01-01
+	"2020-01--4294967295":          "error", // TrustedQSL: 2020-01-01
+	"2020-01--9223372036854775807": "error", // TrustedQSL: 2020-01-01
+}
+
+// TestInitDateMatchesTrustedQSL compares initDate with the output of
+// testdata/initdate/initdate.c, which runs TrustedQSL's own tqsl_initDate on
+// each input. Lines are the input's bytes in hex, a tab, then YYYY-MM-DD or
+// "error". Rows in initDateDifferences must give the recorded result instead.
+func TestInitDateMatchesTrustedQSL(t *testing.T) {
+	n := 0
+	seen := map[string]bool{}
+	for i, line := range strings.Split(string(readTestdata(t, "initdate/tqsl-2.8.8.txt")), "\n") {
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		hexIn, want, ok := strings.Cut(line, "\t")
+		in, err := hex.DecodeString(hexIn)
+		if !ok || err != nil {
+			t.Fatalf("testdata/initdate/tqsl-2.8.8.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		d, err := initDate(string(in))
+		got := "error"
+		if err == nil {
+			got = d.String()
+		} else if !errors.Is(err, ErrInvalidDate) {
+			t.Errorf("initDate(%q): %v, want ErrInvalidDate", in, err)
+		}
+		if diff, ok := initDateDifferences[string(in)]; ok {
+			seen[string(in)] = true
+			if got == want {
+				t.Errorf("initDate(%q) = %s now matches TrustedQSL; remove it from initDateDifferences", in, got)
+			} else if got != diff {
+				t.Errorf("initDate(%q) = %s, want the recorded difference %s (TrustedQSL %s)", in, got, diff, want)
+			}
+			continue
+		}
+		if got != want {
+			t.Errorf("initDate(%q) = %s; TrustedQSL gives %s", in, got, want)
+		}
+	}
+	if n < 50 {
+		t.Fatalf("read %d cases, want at least 50", n)
+	}
+	for in := range initDateDifferences {
+		if !seen[in] {
+			t.Errorf("difference %q has no row in tqsl-2.8.8.txt", in)
+		}
+	}
+}
+
+// TestParseDateCalendarCheck pins the check ParseDate adds to initDate:
+// tqsl_isDateValid (tqsllib.cpp:777-797) rejects a day the month does not
+// have, which tqsl_initDate accepts (testdata/initdate/tqsl-2.8.8.txt).
+func TestParseDateCalendarCheck(t *testing.T) {
+	for _, s := range []string{"2020-02-30", "2021-02-29", "2020-04-31", "20200231"} {
+		if _, err := initDate(s); err != nil {
+			t.Errorf("initDate(%q): %v, want success", s, err)
+		}
+		if d, err := ParseDate(s); !errors.Is(err, ErrInvalidDate) {
+			t.Errorf("ParseDate(%q) = %v, %v; want ErrInvalidDate", s, d, err)
+		}
 	}
 }
 

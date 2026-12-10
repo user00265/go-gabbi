@@ -1,15 +1,19 @@
 package gabbi
 
 import (
+	"bytes"
 	"context"
-	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Action chooses what Sign does with duplicates and bad QSOs. The values
@@ -552,15 +556,15 @@ type usableCred struct {
 	expired bool
 }
 
-// usableCreds returns creds without those superseded by another
-// credential's certificate, and marks those expired on today, the UTC date:
+// usableCreds returns creds without those a credential's certificate
+// supersedes, and marks those expired on today, the UTC date:
 // get_certlist's exclusions (openssl_cert.cpp:853-906, 991-1075,
 // 3835-3851). Expired credentials never sign. Every credential must already
 // have passed checkCredential, so its Cert and Cert.X509 are set.
 func usableCreds(creds []Credential, today Date) []usableCred {
 	var out []usableCred
-	for i, c := range creds {
-		if supersededBy(c.Cert, creds, i) {
+	for _, c := range creds {
+		if supersededBy(c.Cert, creds) {
 			continue
 		}
 		out = append(out, usableCred{cred: c, expired: DateOf(c.Cert.X509.NotAfter).Compare(today) < 0})
@@ -568,25 +572,35 @@ func usableCreds(creds []Credential, today Date) []usableCred {
 	return out
 }
 
-// supersededBy reports whether another credential in creds names c in its
-// supercededCertificate extension. tqsl compares "<issuer>;<serial>"
-// strings: the issuer is X509_NAME_oneline of c's issuer, and the stored
-// value is tried as written and with its first "/Email" changed to
-// "/emailAddress", since ARRL writes the former and OpenSSL the latter
-// (openssl_cert.cpp:1042-1068). The serial is compared as a number here,
-// where tqsl prints it with %ld; the two agree for serials that fit a C
-// long and are written without leading zeros.
-func supersededBy(c *Certificate, creds []Credential, self int) bool {
-	issuer := onelineName(c.X509.RawIssuer)
-	for j, o := range creds {
-		if j == self || o.Cert == nil || o.Cert.Supersedes == nil || o.Cert.Supersedes.Serial == nil {
+// supersededBy is tqsl_isCertificateSuperceded (openssl_cert.cpp:991-1075)
+// over the certificates in creds, which take the place of TrustedQSL's user
+// certificate store. Each Supersedes.Raw, cut at a NUL as a C string is, is
+// tried as written and with its first "/Email" changed to "/emailAddress"
+// (1037-1053), since ARRL writes the former and OpenSSL the latter. c is
+// superseded when one of them equals onelineName of c's issuer, ";", and
+// c's serial in decimal (1057-1068). An issuer that prints as "", such as
+// an empty name, is compared as "", as in TrustedQSL. c itself is in the
+// store, so a value naming its own certificate counts. TrustedQSL first
+// consults a status cache that the service fills (1017-1023); go-gabbi has
+// none.
+//
+// TrustedQSL prints the serial from ASN1_INTEGER_get with %ld (1826,
+// 1064-1066) and ignores that call's -1 error result, so a serial outside
+// a C long is compared as "-1". go-gabbi compares the full serial instead.
+func supersededBy(c *Certificate, creds []Credential) bool {
+	if c.X509.SerialNumber == nil {
+		return false
+	}
+	want := onelineName(c.X509.RawIssuer) + ";" + c.X509.SerialNumber.String()
+	for _, o := range creds {
+		if o.Cert == nil || o.Cert.Supersedes == nil {
 			continue
 		}
-		sup := o.Cert.Supersedes
-		if c.X509.SerialNumber == nil || sup.Serial.Cmp(c.X509.SerialNumber) != 0 {
-			continue
+		v := o.Cert.Supersedes.Raw
+		if i := strings.IndexByte(v, 0); i >= 0 {
+			v = v[:i]
 		}
-		if sup.Issuer == issuer || strings.Replace(sup.Issuer, "/Email", "/emailAddress", 1) == issuer {
+		if v == want || strings.Replace(v, "/Email", "/emailAddress", 1) == want {
 			return true
 		}
 	}
@@ -626,37 +640,215 @@ func (s *signer) pick(d Date) (Credential, error) {
 }
 
 // onelineName formats a DER-encoded X.509 name as OpenSSL's
-// X509_NAME_oneline does: "/SN=value" for each attribute in order, with the
-// short name of the attribute type or its dotted OID, and each byte
-// outside ' ' to '~' written as \xHH. String values are taken as Go decodes
-// them, so a BMPString or UniversalString is shown as its UTF-8 bytes where
-// OpenSSL would show the raw ones. Undecodable input gives "".
+// X509_NAME_oneline does into the 256-byte buffer TrustedQSL passes it for
+// the superseded check (openssl_cert.cpp:1000, 1057) and for a signed
+// request's issuer (700, 709, 1882). Each attribute is written as "/SN=value",
+// or "+SN=value" when it shares an RDN with the one before. SN is the short
+// name from [shortName], or the dotted OID cut to 79 characters. In the value,
+// '/' and '+' get a backslash and each byte outside ' ' to '~' is written as
+// \xHH; the bytes are those OpenSSL holds for the value (see nameEntryData),
+// so a BMPString shows its two-byte units. Output stops before the first
+// attribute that would take it past 255 characters: that limit is the
+// 256-byte buffer TrustedQSL passes, less the NUL, and OpenSSL stops there.
+//
+// A name OpenSSL cannot decode, including one over 1 MiB, gives "", as does
+// an empty one. In these cases onelineName differs from OpenSSL. A name that
+// is not DER gives "", where OpenSSL reads BER lengths. A name with an OID
+// arc above 2^31-1 gives "", because encoding/asn1 rejects the OID, where
+// OpenSSL prints the arc. Go's x509 parser rejects both kinds of name, so no
+// parsed certificate holds one. An attribute type OpenSSL names but
+// shortName does not is written as its dotted OID.
+// testdata/oneline/openssl.txt records OpenSSL's output for each case.
 func onelineName(der []byte) string {
-	var rdns pkix.RDNSequence
-	if rest, err := asn1.Unmarshal(der, &rdns); err != nil || len(rest) != 0 {
+	ents, ok := parseNameEntries(der)
+	if !ok {
 		return ""
 	}
-	var b strings.Builder
-	for _, rdn := range rdns {
-		for _, atv := range rdn {
-			b.WriteByte('/')
-			if sn := shortName(atv.Type.String()); sn != "" {
-				b.WriteString(sn)
-			} else {
-				b.WriteString(atv.Type.String())
-			}
-			b.WriteByte('=')
-			v := fmt.Sprint(atv.Value)
-			for i := 0; i < len(v); i++ {
-				if c := v[i]; c < ' ' || c > '~' {
-					fmt.Fprintf(&b, `\x%02X`, c)
-				} else {
-					b.WriteByte(c)
-				}
+	const maxLen = 255
+	var b []byte
+	prevSet := -1
+	for _, e := range ents {
+		sep := byte('/')
+		if e.set == prevSet {
+			sep = '+'
+		}
+		sn := shortName(e.oid.String())
+		if sn == "" {
+			// i2t_ASN1_OBJECT into an 80-byte buffer (x509_obj.c).
+			sn = e.oid.String()
+			if len(sn) > 79 {
+				sn = sn[:79]
 			}
 		}
+		ent := append([]byte{sep}, sn...)
+		ent = append(ent, '=')
+		for _, c := range e.data {
+			switch {
+			case c < ' ' || c > '~':
+				ent = fmt.Appendf(ent, `\x%02X`, c)
+			case c == '/' || c == '+':
+				ent = append(ent, '\\', c)
+			default:
+				ent = append(ent, c)
+			}
+		}
+		if len(b)+len(ent) > maxLen {
+			break
+		}
+		b = append(b, ent...)
+		prevSet = e.set
 	}
-	return b.String()
+	return string(b)
+}
+
+// nameEntry is one attribute of an X.509 name.
+type nameEntry struct {
+	oid asn1.ObjectIdentifier
+	// set numbers the RDN the attribute belongs to.
+	set int
+	// data is the value as OpenSSL's ASN1_STRING holds it.
+	data []byte
+}
+
+// parseNameEntries reads a DER-encoded name into its attributes, in order.
+// It fails where d2i_X509_NAME fails, for the DER forms
+// testdata/oneline/openssl.txt covers and for a name over 1 MiB, and also on
+// any input that is not DER or holds an OID arc that does not fit int32.
+func parseNameEntries(der []byte) ([]nameEntry, bool) {
+	// x509_name_ex_d2i reads at most X509_NAME_MAX, 1 MiB (x_name.c).
+	if len(der) > 1<<20 {
+		return nil, false
+	}
+	var name asn1.RawValue
+	if rest, err := asn1.Unmarshal(der, &name); err != nil || len(rest) != 0 ||
+		name.Class != asn1.ClassUniversal || name.Tag != asn1.TagSequence || !name.IsCompound {
+		return nil, false
+	}
+	var ents []nameEntry
+	for set, rdns := 0, name.Bytes; len(rdns) > 0; set++ {
+		var rdn asn1.RawValue
+		var err error
+		if rdns, err = asn1.Unmarshal(rdns, &rdn); err != nil ||
+			rdn.Class != asn1.ClassUniversal || rdn.Tag != asn1.TagSet || !rdn.IsCompound {
+			return nil, false
+		}
+		for atvs := rdn.Bytes; len(atvs) > 0; {
+			var atv asn1.RawValue
+			if atvs, err = asn1.Unmarshal(atvs, &atv); err != nil ||
+				atv.Class != asn1.ClassUniversal || atv.Tag != asn1.TagSequence || !atv.IsCompound {
+				return nil, false
+			}
+			var e nameEntry
+			var v asn1.RawValue
+			rest, err := asn1.Unmarshal(atv.Bytes, &e.oid)
+			if err == nil {
+				rest, err = asn1.Unmarshal(rest, &v)
+			}
+			if err != nil || len(rest) != 0 {
+				return nil, false
+			}
+			var ok bool
+			if e.data, ok = nameEntryData(v); !ok {
+				return nil, false
+			}
+			e.set = set
+			ents = append(ents, e)
+		}
+	}
+	return ents, true
+}
+
+// nameEntryData returns the bytes OpenSSL 3.6.5 keeps for an attribute
+// value, or false when d2i_X509_NAME rejects the value. The rules are those
+// testdata/oneline/openssl.txt shows. Only universal tags are accepted. A
+// SEQUENCE keeps its whole encoding. Any other constructed value is read as
+// the contents of its pieces joined (collectString), and the rules for its
+// tag then apply to the result. A BIT STRING drops its unused-bits byte and
+// clears those bits. UTF8String, BMPString and UniversalString must hold
+// valid code points. The other accepted types keep their contents as they
+// are.
+func nameEntryData(v asn1.RawValue) ([]byte, bool) {
+	if v.Class != asn1.ClassUniversal {
+		return nil, false
+	}
+	c := v.Bytes
+	if v.IsCompound {
+		if v.Tag == asn1.TagSequence {
+			return v.FullBytes, true
+		}
+		var ok bool
+		if c, ok = collectString(nil, c, 0); !ok {
+			return nil, false
+		}
+	}
+	switch v.Tag {
+	case asn1.TagBitString:
+		if len(c) == 0 || c[0] > 7 {
+			return nil, false
+		}
+		d := bytes.Clone(c[1:])
+		if len(d) > 0 {
+			d[len(d)-1] &= 0xFF << c[0]
+		}
+		return d, true
+	case 7, 8, 9, 11, 13, 14, 15, 29, asn1.TagNumericString, asn1.TagPrintableString,
+		asn1.TagT61String, asn1.TagIA5String:
+		return c, true
+	case asn1.TagUTF8String:
+		return c, utf8.Valid(c)
+	case asn1.TagBMPString:
+		if len(c)%2 != 0 {
+			return nil, false
+		}
+		for i := 0; i < len(c); i += 2 {
+			if r := rune(c[i])<<8 | rune(c[i+1]); utf16.IsSurrogate(r) {
+				return nil, false
+			}
+		}
+		return c, true
+	case 28: // UniversalString
+		if len(c)%4 != 0 {
+			return nil, false
+		}
+		for i := 0; i < len(c); i += 4 {
+			r := binary.BigEndian.Uint32(c[i:])
+			if r > unicode.MaxRune || utf16.IsSurrogate(rune(r)) {
+				return nil, false
+			}
+		}
+		return c, true
+	}
+	return nil, false
+}
+
+// collectString appends to b the contents of the primitive pieces of a
+// constructed string, whatever their tags, descending into constructed
+// pieces up to five levels below the value. An end-of-contents marker is an
+// error, since DER has no indefinite lengths. This is what
+// testdata/oneline/openssl.txt shows OpenSSL doing.
+func collectString(b, pieces []byte, depth int) ([]byte, bool) {
+	for len(pieces) > 0 {
+		if len(pieces) >= 2 && pieces[0] == 0 && pieces[1] == 0 {
+			return nil, false
+		}
+		var p asn1.RawValue
+		var err error
+		if pieces, err = asn1.Unmarshal(pieces, &p); err != nil {
+			return nil, false
+		}
+		if !p.IsCompound {
+			b = append(b, p.Bytes...)
+			continue
+		}
+		var ok bool
+		if depth >= 5 {
+			return nil, false
+		}
+		if b, ok = collectString(b, p.Bytes, depth+1); !ok {
+			return nil, false
+		}
+	}
+	return b, true
 }
 
 // shortName returns OpenSSL's short name (obj_dat.h) for the attribute

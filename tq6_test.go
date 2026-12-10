@@ -5,8 +5,10 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -350,6 +352,110 @@ func TestParseTQ6ReadError(t *testing.T) {
 	_, err := ParseTQ6(errReader{})
 	if !errors.Is(err, ErrTQ6) || !strings.Contains(err.Error(), "disk on fire") {
 		t.Errorf("err = %v, want ErrTQ6 wrapping the read error", err)
+	}
+}
+
+// pemDifferences holds the rows of testdata/pem/openssl.txt where
+// firstPEMCert differs from PEM_read_bio_X509 on purpose, by label, with
+// firstPEMCert's result.
+var pemDifferences = map[string]string{
+	// With PEM_FLAG_EAY_COMPATIBLE, OpenSSL strips trailing bytes that
+	// compare <= ' ' as char (pem_lib.c, sanitize_line). Where char is
+	// signed, as on x86-64 where openssl.txt was made, that includes every
+	// byte from 0x80, so the line reads as base64; where char is unsigned,
+	// as on arm64, it does not. firstPEMCert keeps the byte, as an
+	// unsigned-char build does, and the base64 decode fails.
+	"byte 0xE9 at the end of a body line": "FAIL",
+	// get_header_and_data reads at most 254 bytes at a time (pem_lib.c,
+	// LINESIZE), so 254 spaces read alone count as a blank line, the
+	// following lines are data, and the short line then fails. pemHeader
+	// reads whole lines and finds no blank line.
+	"254 spaces before the first body line, short line inside": "OK",
+}
+
+// TestFirstPEMCertMatchesOpenSSL compares firstPEMCert with the output of
+// testdata/pem/pem.c, which runs PEM_read_bio_X509, the call TrustedQSL
+// makes on each certificate element (openssl_cert.cpp:424), on each text.
+// Texts that XML can carry as they are also go through ParseTQ6.
+func TestFirstPEMCertMatchesOpenSSL(t *testing.T) {
+	label, n := "", 0
+	seen := map[string]bool{}
+	for i, line := range strings.Split(string(readTestdata(t, "pem/openssl.txt")), "\n") {
+		if strings.HasPrefix(line, "# ") {
+			label = line[2:]
+			continue
+		}
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		text, err := hex.DecodeString(f[0])
+		if len(f) != 3 || err != nil || (f[1] != "OK" && f[1] != "FAIL") {
+			t.Fatalf("testdata/pem/openssl.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		want := f[1]
+		_, err = firstPEMCert(string(text))
+		got := "OK"
+		if err != nil {
+			got = "FAIL"
+		}
+		if d, ok := pemDifferences[label]; ok {
+			seen[label] = true
+			if got == want {
+				t.Errorf("%s: firstPEMCert now matches OpenSSL (%s); remove it from pemDifferences", label, want)
+			} else if got != d {
+				t.Errorf("%s: firstPEMCert = %s, want the recorded difference %s", label, got, d)
+			}
+			continue
+		}
+		if got != want {
+			t.Errorf("%s: firstPEMCert = %s (%v), OpenSSL %s (%s)", label, got, err, want, f[2])
+		}
+		if bytes.ContainsAny(text, "<&\r") || slices.ContainsFunc(text, func(b byte) bool { return b >= 0x80 }) {
+			continue
+		}
+		_, err = ParseTQ6(bytes.NewReader(tq6Doc(certEl("usercert", string(text)), "")))
+		if (err == nil) != (want == "OK") || err != nil && !errors.Is(err, ErrTQ6) {
+			t.Errorf("%s: ParseTQ6 error = %v, OpenSSL %s", label, err, want)
+		}
+	}
+	if n < 30 {
+		t.Fatalf("read %d texts, want at least 30", n)
+	}
+	for l := range pemDifferences {
+		if !seen[l] {
+			t.Errorf("difference %q has no row in openssl.txt", l)
+		}
+	}
+}
+
+// TestParseTQ6RejectsUndecodableCertificate checks that a certificate
+// OpenSSL cannot decode makes ParseTQ6 fail. PEM_read_bio_X509 fails on it
+// (openssl_cert.cpp:424-430), and ParseTQ6 treats an unreadable certificate
+// as an error in every element. The subject is the "VisibleString" row of
+// testdata/oneline/openssl.txt.
+func TestParseTQ6RejectsUndecodableCertificate(t *testing.T) {
+	p := newTQ6PKI(t)
+	visible, out := onelineOracleName(t, "VisibleString")
+	if out != "d2i failed" {
+		t.Fatalf("oracle row VisibleString = %q, want d2i failed", out)
+	}
+	arrl, _ := onelineOracleName(t, "ARRL issuer")
+	for _, tt := range []struct {
+		el   string
+		cert *x509.Certificate
+	}{
+		{"cacert", selfSignedCA(t, visible)},
+		{"usercert", certWithNames(t, arrl, visible, 5)},
+	} {
+		t.Run(tt.el, func(t *testing.T) {
+			doc := tq6Doc(certEl("rootcert", pemCert(p.Root))+certEl(tt.el, pemCert(tt.cert)), "")
+			tq6, err := ParseTQ6(bytes.NewReader(doc))
+			if !errors.Is(err, ErrTQ6) || tq6 != nil {
+				t.Fatalf("ParseTQ6 = %v, %v; want ErrTQ6", tq6, err)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package gabbi
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
@@ -47,17 +48,30 @@ type Certificate struct {
 	Supersedes *Superseded
 }
 
-// Superseded identifies a certificate by issuer and serial number, as held in
-// the supercededCertificate extension.
+// Superseded is the supercededCertificate extension, which names the
+// certificate this one replaces as "<issuer>;<decimal serial>".
 type Superseded struct {
-	// Issuer is the issuer name in OpenSSL's one-line form, exactly as
-	// written by ARRL, for example "/C=US/.../Email=lotw@arrl.org".
+	// Raw is the extension value as stored. TrustedQSL compares it as a
+	// string with the older certificate's issuer and serial and never
+	// parses it (openssl_cert.cpp:1037-1068). [Sign] compares Raw the same
+	// way and ignores Issuer and Serial, so a Superseded built by hand needs
+	// Raw set.
+	Raw string
+	// Issuer and Serial are read from Raw on a best-effort basis, splitting
+	// at the last ';'. They are set only when the issuer is not empty and
+	// the serial is one or more decimal digits; otherwise Issuer is "" and
+	// Serial is nil. Issuer is in OpenSSL's one-line form as ARRL writes it,
+	// for example "/C=US/.../Email=lotw@arrl.org".
 	Issuer string
-	// Serial is the serial number of the superseded certificate.
 	Serial *big.Int
 }
 
 // ParseCertificate reads the ARRL fields from a callsign certificate.
+//
+// A certificate whose subject or issuer name OpenSSL cannot decode, such as
+// a name with an INTEGER or VisibleString attribute value or a name over
+// 1 MiB, gives an error wrapping [ErrNoCertificate]: d2i_X509 fails on it,
+// so TrustedQSL never loads it. Go's parser accepts some of these names.
 //
 // The callsign comes from the AROcallsign subject attribute; a certificate
 // without one is not a callsign certificate and gives an error wrapping
@@ -65,13 +79,30 @@ type Superseded struct {
 // (openssl_cert.cpp:2955). The QSO dates, DXCC entity and superseded
 // certificate come from extensions whose OCTET STRING holds raw ASCII, which
 // is how TrustedQSL reads them (openssl_cert.cpp:5414-5466). Each is
-// optional, but a value that is present and malformed gives an error
-// wrapping [ErrNoCertificate] that names the OID.
-// DXCC extension values must be non-negative decimal integers; this is
-// stricter than TrustedQSL's C integer parsing.
+// optional. A QSO date or DXCC value that is present and malformed gives an
+// error wrapping [ErrNoCertificate] that names the OID.
+//
+// The QSO dates are read as tqsl_initDate reads them, so 2020-02-30 is
+// accepted. A date part outside int32 is an error, where TrustedQSL keeps
+// its low 32 bits without a check (tqsllib.cpp:966-983). A date value
+// longer than 38 bytes is an error: TrustedQSL cannot read it
+// (openssl_cert.cpp:1966-2014, 5446) and skips the certificate when it picks
+// one to sign with (tqslconvert.cpp:588-593). A DXCC value longer than 39
+// bytes is an error too: TrustedQSL cannot read it
+// (openssl_cert.cpp:2066-2090), and its certificate search for that QSO then
+// ends without a match (tqslconvert.cpp:583-584). DXCC values must be
+// non-negative decimal integers, which is stricter than TrustedQSL's C
+// integer parsing.
+//
+// The superseded value never causes an error; see [Superseded]. A value
+// longer than 254 bytes leaves Supersedes nil, because TrustedQSL cannot
+// read it into its 256-byte buffer (openssl_cert.cpp:1037, 5446).
 func ParseCertificate(c *x509.Certificate) (*Certificate, error) {
 	if c == nil {
 		return nil, fmt.Errorf("%w: nil certificate", ErrNoCertificate)
+	}
+	if err := checkNames(c); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoCertificate, err)
 	}
 	cert := &Certificate{X509: c}
 	for _, n := range c.Subject.Names {
@@ -91,13 +122,19 @@ func ParseCertificate(c *x509.Certificate) (*Certificate, error) {
 		oid := e.Id.String()
 		switch oid {
 		case oidQSONotBefore:
-			cert.QSONotBefore, err = ParseDate(string(e.Value))
+			cert.QSONotBefore, err = certDate(e.Value)
 		case oidQSONotAfter:
-			cert.QSONotAfter, err = ParseDate(string(e.Value))
+			cert.QSONotAfter, err = certDate(e.Value)
 		case oidDXCC:
-			cert.DXCC, err = parseDXCC(string(e.Value))
+			if len(e.Value) > maxDXCCLen {
+				err = fmt.Errorf("DXCC entity is %d bytes, TrustedQSL reads at most %d", len(e.Value), maxDXCCLen)
+			} else {
+				cert.DXCC, err = parseDXCC(string(e.Value))
+			}
 		case oidSupersedes:
-			cert.Supersedes, err = parseSuperseded(string(e.Value))
+			if len(e.Value) <= maxSupersededLen {
+				cert.Supersedes = parseSuperseded(string(e.Value))
+			}
 		default:
 			continue
 		}
@@ -106,6 +143,18 @@ func ParseCertificate(c *x509.Certificate) (*Certificate, error) {
 		}
 	}
 	return cert, nil
+}
+
+// checkNames returns an error when OpenSSL cannot decode c's subject or
+// issuer name. d2i_X509 then fails, so TrustedQSL cannot load c at all.
+func checkNames(c *x509.Certificate) error {
+	if _, ok := parseNameEntries(c.RawSubject); !ok {
+		return errors.New("OpenSSL cannot decode the subject name")
+	}
+	if _, ok := parseNameEntries(c.RawIssuer); !ok {
+		return errors.New("OpenSSL cannot decode the issuer name")
+	}
+	return nil
 }
 
 // parseDXCC reads the dxccEntity value. TrustedQSL uses strtol(buf, NULL, 10)
@@ -141,23 +190,45 @@ func parseDXCC(s string) (int, error) {
 	return n, nil
 }
 
-// parseSuperseded reads "<issuer>;<decimal serial>" (openssl_cert.cpp:1056).
-// The issuer is a one-line DN that may itself hold ';', so the split is on
-// the last one.
-func parseSuperseded(s string) (*Superseded, error) {
+// maxQSODateLen is the longest QSO date value TrustedQSL reads. It passes
+// a 40-byte buffer with a length of 39 (openssl_cert.cpp:1968-1969,
+// 1993-1994), and tqsl_get_cert_ext fails on a value longer than that less
+// one (5446).
+const maxQSODateLen = 38
+
+// maxDXCCLen is the longest dxccEntity value TrustedQSL reads. It passes a
+// 40-byte buffer with a length of 40 (openssl_cert.cpp:2067-2068), and
+// tqsl_get_cert_ext fails on a value longer than that less one (5446).
+const maxDXCCLen = 39
+
+// certDate reads a QSO date extension value as TrustedQSL does: with
+// tqsl_initDate, after the length check of tqsl_get_cert_ext.
+func certDate(v []byte) (Date, error) {
+	if len(v) > maxQSODateLen {
+		return Date{}, fmt.Errorf("%w: %d bytes, TrustedQSL reads at most %d", ErrInvalidDate, len(v), maxQSODateLen)
+	}
+	return initDate(string(v))
+}
+
+// maxSupersededLen is the longest supercededCertificate value TrustedQSL
+// reads. It passes its 256-byte buffer with a length of 255
+// (openssl_cert.cpp:1037), and tqsl_get_cert_ext fails on a value longer
+// than that less one (5446).
+const maxSupersededLen = 254
+
+// parseSuperseded keeps s as Raw and fills Issuer and Serial when s has the
+// "<issuer>;<decimal serial>" form (openssl_cert.cpp:1056). The issuer is a
+// one-line DN that may itself hold ';', so the split is on the last one.
+func parseSuperseded(s string) *Superseded {
+	sup := &Superseded{Raw: s}
 	i := strings.LastIndexByte(s, ';')
-	if i <= 0 {
-		return nil, fmt.Errorf("superseded certificate %q is not issuer;serial", s)
-	}
 	serial := s[i+1:]
-	if serial == "" || strings.TrimLeft(serial, "0123456789") != "" {
-		return nil, fmt.Errorf("superseded certificate serial %q is not a decimal number", serial)
+	if i <= 0 || serial == "" || strings.TrimLeft(serial, "0123456789") != "" {
+		return sup
 	}
-	n, ok := new(big.Int).SetString(serial, 10)
-	if !ok {
-		return nil, fmt.Errorf("superseded certificate serial %q is not a decimal number", serial)
-	}
-	return &Superseded{Issuer: s[:i], Serial: n}, nil
+	sup.Issuer = s[:i]
+	sup.Serial, _ = new(big.Int).SetString(serial, 10)
+	return sup
 }
 
 // Credential pairs a callsign certificate with the key that signs for it.
@@ -228,30 +299,57 @@ func signerRSAPublic(s crypto.Signer) (*rsa.PublicKey, error) {
 }
 
 // LoadPKCS12 reads a .p12 file exported by TrustedQSL and returns the
-// callsign credential and the remaining certificates, which are normally the
-// ARRL CA chain, in file order.
+// callsign credential and the remaining certificates in file order. These
+// are normally the ARRL CA chain, but can include other user certificates.
 //
 // TrustedQSL usually exports without a password, so password may be empty.
-// A file with no MAC at all is read even when a password is given. A wrong
-// password gives an error wrapping [ErrPassword]. The user certificate is the
-// one whose public key matches the private key, wherever it sits in the
-// file. A file without a certificate gives [ErrNoCertificate], one without a
-// key gives [ErrNoKey], a key that matches no certificate gives
-// [ErrCertMismatch], and a key TrustedQSL cannot sign with gives
-// [ErrUnsupportedKey]. Any other decoding failure, such as malformed or
-// unsupported PKCS#12 data, is returned wrapping go-pkcs12's own error and
-// no gabbi sentinel.
+// A file without a MAC gives an error wrapping [ErrUnprotected], whatever
+// the password; TrustedQSL always writes a MAC (openssl_cert.cpp:2699) and
+// reports a file without one as a wrong password (2874-2877). A wrong
+// password gives an error wrapping [ErrPassword].
+//
+// As TrustedQSL does (2933-2959), LoadPKCS12 treats a certificate as a CA
+// when its basicConstraints extension says so, and requires every other
+// certificate in the file to have an AROcallsign subject entry; one without
+// gives an error wrapping [ErrNoCertificate]. A certificate of any kind,
+// CA certificates included, whose subject or issuer name OpenSSL cannot
+// decode also gives an error wrapping [ErrNoCertificate], since TrustedQSL's
+// import fails on it (2909-2912). TrustedQSL also refuses a private key in a
+// plain, unencrypted key bag (3104-3107). go-pkcs12 reads such a key without
+// saying how it was stored, so LoadPKCS12 cannot detect it.
+//
+// The user certificate is the one whose public key matches the private key,
+// wherever it sits in the file. A file without a certificate gives
+// [ErrNoCertificate], one without a key gives [ErrNoKey], a key that matches
+// no certificate gives [ErrCertMismatch], and a key TrustedQSL cannot sign
+// with gives [ErrUnsupportedKey]. Any other decoding failure, such as
+// malformed or unsupported PKCS#12 data, is returned wrapping go-pkcs12's
+// own error and no gabbi sentinel.
 //
 // The password never appears in returned errors. Go strings cannot be
 // cleared, so callers that care should drop their copy promptly.
 func LoadPKCS12(data []byte, password string) (Credential, []*x509.Certificate, error) {
-	key, first, cas, err := pkcs12.DecodeChain(data, password)
-	if err != nil && password != "" && err.Error() == p12NoMAC {
-		// An unprotected file has no MAC to check a password against.
-		key, first, cas, err = pkcs12.DecodeChain(data, "")
+	if password == "" {
+		// go-pkcs12 accepts an empty password for a file without a MAC
+		// and refuses any other with p12NoMAC.
+		if _, _, _, err := pkcs12.DecodeChain(data, p12Probe); err != nil && err.Error() == p12NoMAC {
+			return Credential{}, nil, mapPKCS12Error(err)
+		}
 	}
+	key, first, cas, err := pkcs12.DecodeChain(data, password)
 	if err != nil {
 		return Credential{}, nil, mapPKCS12Error(err)
+	}
+	all := append([]*x509.Certificate{first}, cas...)
+	for i, c := range all {
+		if err := checkNames(c); err != nil {
+			return Credential{}, nil, fmt.Errorf("%w: certificate %d in the file: %w", ErrNoCertificate, i+1, err)
+		}
+		isCA := c.BasicConstraintsValid && c.IsCA
+		if !isCA && !hasCallsign(c.RawSubject) {
+			return Credential{}, nil, fmt.Errorf("%w: certificate %d in the file is not a CA and has no AROcallsign",
+				ErrNoCertificate, i+1)
+		}
 	}
 
 	signer, ok := key.(crypto.Signer)
@@ -265,7 +363,6 @@ func LoadPKCS12(data []byte, password string) (Credential, []*x509.Certificate, 
 
 	// DecodeChain takes the first certificate bag as the leaf. TrustedQSL
 	// writes the user certificate first, but pick it by key to be sure.
-	all := append([]*x509.Certificate{first}, cas...)
 	leaf := -1
 	for i, c := range all {
 		if pub.Equal(c.PublicKey) {
@@ -291,6 +388,31 @@ func LoadPKCS12(data []byte, password string) (Credential, []*x509.Certificate, 
 	return cred, chain, nil
 }
 
+// hasCallsign reports whether the DER name has an AROcallsign entry that
+// TrustedQSL can read. tqsl_get_name_entry skips an entry whose value, as a
+// C string, does not fit its 256-byte buffer (openssl_cert.cpp:4118-4127,
+// 4145-4152).
+func hasCallsign(name []byte) bool {
+	ents, _ := parseNameEntries(name)
+	for _, e := range ents {
+		if e.oid.String() != oidCallsign {
+			continue
+		}
+		v := e.data
+		if i := bytes.IndexByte(v, 0); i >= 0 {
+			v = v[:i]
+		}
+		if len(v) <= 255 {
+			return true
+		}
+	}
+	return false
+}
+
+// p12Probe is the password LoadPKCS12 tries when the caller's is empty, only
+// to learn whether the file has a MAC.
+const p12Probe = "gabbi MAC probe"
+
 // Error messages go-pkcs12 v0.8.0 builds with errors.New rather than
 // exporting as sentinels (pkcs12.go:494, 497, 571). They can only be matched
 // by text, so recheck them whenever go-pkcs12 is upgraded.
@@ -309,6 +431,8 @@ func mapPKCS12Error(err error) error {
 		return nil
 	case errors.Is(err, pkcs12.ErrIncorrectPassword):
 		return fmt.Errorf("%w: %w", ErrPassword, err)
+	case err.Error() == p12NoMAC:
+		return fmt.Errorf("%w: %w", ErrUnprotected, err)
 	case err.Error() == p12NoCert:
 		return fmt.Errorf("%w: %w", ErrNoCertificate, err)
 	case err.Error() == p12NoKey:
