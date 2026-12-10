@@ -138,7 +138,7 @@ type Result struct {
 
 // Report describes a Sign run.
 type Report struct {
-	// Results holds one entry per QSO read, in input order.
+	// Results holds one entry per QSO handled, in input order.
 	Results []Result
 	// Signed, Duplicates, OutOfRange and Failed count the Results by
 	// Outcome.
@@ -233,7 +233,8 @@ type Report struct {
 //	14    abort on a duplicate            *QSOError wrapping ErrDuplicate
 //	                                      (apps/tqsl.cpp:2565-2573)
 //	8     abort stopped on a bad QSO      *QSOError wrapping ErrInvalidQSO, ErrCertMismatch,
-//	                                      ErrDateRange, ErrInvalidStation, ...
+//	                                      ErrDateRange, ErrInvalidStation, ErrConfig (an unknown
+//	                                      tCONTACT sigspec field, location.cpp:3803-3808), ...
 //	15    bad passphrase                  ErrPassword (from LoadPKCS12, before Sign)
 //	4, 5  failure outside per-QSO checks  ErrConfig (nil or bad configuration or writer,
 //	                                      or a fault found while validating the station),

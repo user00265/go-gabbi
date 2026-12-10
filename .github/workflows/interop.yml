@@ -1,6 +1,6 @@
-# Offline interop checks between go-gabbi and TrustedQSL, run on demand and
-# weekly. For each TrustedQSL version it builds a container image with podman,
-# then signs and verifies with disposable keys in a container without network.
+# Offline interop checks between go-gabbi and TrustedQSL, run on demand.
+# For each TrustedQSL version it builds a container image with podman, then
+# signs and verifies with disposable keys in a container without network.
 # Building the image downloads the Debian base image from docker.io, Debian
 # packages from snapshot.debian.org and, for 2.8.8, the TrustedQSL source
 # archive from www.arrl.org, checked against a SHA-256 in
@@ -10,8 +10,6 @@ name: Interop
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 5 * * 1"
 
 permissions:
   contents: read

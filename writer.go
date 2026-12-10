@@ -469,8 +469,8 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 		return p, &QSOError{Index: -1, Field: sigName, Err: fmt.Errorf("gabbi: sign: %w", err)}
 	}
 	if len(sig) > maxSigLen {
-		return p, fmt.Errorf("%w: %d-byte signature, TrustedQSL holds at most %d",
-			ErrUnsupportedKey, len(sig), maxSigLen)
+		return p, &QSOError{Index: -1, Field: sigName, Err: fmt.Errorf("%w: %d-byte signature, TrustedQSL holds at most %d",
+			ErrUnsupportedKey, len(sig), maxSigLen)}
 	}
 	p.SignData = sd
 	p.contact = []byte(recContact(n, p.stationUID, sigName, sig, sd) + "\n")

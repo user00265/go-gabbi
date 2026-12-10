@@ -140,10 +140,6 @@ func readRequestFields(t testing.TB, data []byte) []requestField {
 	return fields
 }
 
-// tq5KnownGaps lists golden cases that should pass and do not yet, each with
-// the reason it fails. An entry is deleted when the library is corrected.
-var tq5KnownGaps = map[string]string{}
-
 // tq5Differences lists golden cases where BuildRequest refuses on purpose
 // what TrustedQSL writes. The golden test checks the fixture and the refusal
 // instead of the bytes.
@@ -163,7 +159,6 @@ func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 		name string
 		keys []string
 	}{
-		{"tq5KnownGaps", slices.Collect(maps.Keys(tq5KnownGaps))},
 		{"tq5Differences", slices.Collect(maps.Keys(tq5Differences))},
 	} {
 		for _, k := range m.keys {
@@ -220,9 +215,6 @@ func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 			}
 			for _, name := range caseNames(t, "tq5") {
 				t.Run(name, func(t *testing.T) {
-					if id, ok := tq5KnownGaps[name]; ok {
-						t.Skipf("known gap %s", id)
-					}
 					r := loadTQ5Case(t, name)
 					goldenBytes := readTestdata(t, "tq5/"+version+"/"+name+".tq5")
 					gold := readRequestFields(t, goldenBytes)

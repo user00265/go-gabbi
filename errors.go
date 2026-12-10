@@ -77,7 +77,7 @@ var (
 	ErrDuplicate = errors.New("gabbi: duplicate QSO")
 
 	// ErrNoQSOs means nothing was signed: the input was empty, or every QSO
-	// was a duplicate or out of range.
+	// was a duplicate, out of range or invalid.
 	ErrNoQSOs = errors.New("gabbi: no QSOs signed")
 
 	// ErrRestart means the first pass found duplicates. The output written

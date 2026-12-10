@@ -53,8 +53,7 @@ A key with nothing after it is an empty string. The provider is always
 
 `TestBuildRequestTrustedQSLGolden` builds every case with `BuildRequest` for
 every version in `fixtureVersions()` and compares the result with the fixture.
-`tq5KnownGaps` lists the cases that do not pass yet, each with the reason it
-fails. A fixture's ident reads `TQSL: VERSION, Lib: VVERSION`. The test
+A fixture's ident reads `TQSL: VERSION, Lib: VVERSION`. The test
 passes that program and version, and replaces the library version in its own
 output with the fixture's.
 

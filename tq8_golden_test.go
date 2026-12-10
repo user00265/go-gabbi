@@ -17,10 +17,6 @@ import (
 	"testing"
 )
 
-// tq8KnownGaps lists golden cases that should pass and do not yet, each with
-// the reason it fails. An entry is deleted when the library is corrected.
-var tq8KnownGaps = map[string]string{}
-
 // tq8StoreDifferences lists the cases whose duplicate store go-gabbi keeps
 // differently from TrustedQSL on purpose (see DupeStore). Each value is the
 // reason. The golden test compares only their first run's records and outcomes.
@@ -87,7 +83,7 @@ var tq8MessageDifferences = map[tq8Message]tq8MessageDiff{
 			"sets band_set (982-983, 991-992), and an empty frequency infers an empty band " +
 			"(1233-1234; tqsl_infer_band returns \"\" when no band matches, 636), so the band " +
 			"lookup fails (1438-1444). A QSO has no flag for a present field, and precheckQSO " +
-			"treats a value that trims to empty as absent (qso.go:221), so go-gabbi reports " +
+			"treats a value that trims to empty as absent (precheckQSO), so go-gabbi reports " +
 			"the missing band or frequency, as TrustedQSL does for a record with neither " +
 			"field (1349-1353). Both reject the QSO.",
 	},
@@ -152,7 +148,6 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 		name string
 		keys []string
 	}{
-		{"tq8KnownGaps", slices.Collect(maps.Keys(tq8KnownGaps))},
 		{"tq8StoreDifferences", slices.Collect(maps.Keys(tq8StoreDifferences))},
 	} {
 		for _, k := range m.keys {
@@ -172,9 +167,6 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 							runner = own
 						}
 						t.Skipf("TrustedQSL reports error codes %v for this case: %s runs it", codes, runner)
-					}
-					if id, ok := tq8KnownGaps[name]; ok {
-						t.Skipf("known gap %s", id)
 					}
 					cs := newCaseSigner(t, version, c)
 					if _, ok := tq8StoreDifferences[name]; ok {

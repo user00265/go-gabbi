@@ -974,6 +974,10 @@ func TestWriterUnsupportedKey(t *testing.T) {
 			if !errors.Is(err, ErrUnsupportedKey) {
 				t.Fatalf("err = %v, want ErrUnsupportedKey", err)
 			}
+			var qe *QSOError
+			if tt.name == "long signature" && !errors.As(err, &qe) {
+				t.Errorf("err = %v, want a *QSOError", err)
+			}
 			if buf.Len() != 0 {
 				t.Errorf("wrote %d bytes", buf.Len())
 			}

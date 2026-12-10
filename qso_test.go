@@ -689,7 +689,7 @@ func TestNormalizeQSOJunk(t *testing.T) {
 		// Differs in the message only. TrustedQSL fails a blank BAND and
 		// FREQ with "Invalid BAND ()" (fixture case freq-nonband);
 		// go-gabbi treats a value that trims to empty as absent
-		// (qso.go:221). Both reject the QSO. The steps are in the
+		// (precheckQSO). Both reject the QSO. The steps are in the
 		// tq8MessageDifferences entry in tq8_golden_test.go.
 		{name: "blank band and freq", edit: func(q *QSO) { q.Band, q.Freq = " ", " " }, field: "BAND", detail: "Invalid contact - QSO does not specify a band or frequency"},
 		// tqslconvert.cpp:1477-1483.
