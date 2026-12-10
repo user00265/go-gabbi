@@ -29,6 +29,10 @@ fuzz:
         done
     done
 
+# Fail if shortnames.go differs from what testdata/oneline/objects.txt gives.
+check-shortnames:
+    python3 testdata/oneline/mkshortnames.py --check
+
 # Regenerate testdata/tq8/VERSION and testdata/tq5/VERSION with TrustedQSL VERSION.
 fixtures VERSION:
     sh testdata/tq8/generate.sh {{VERSION}}

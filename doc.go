@@ -105,6 +105,9 @@
 //   - Bytes above 0x7F at the end of a PEM line are kept. OpenSSL strips
 //     them or not depending on whether char is signed in its build
 //     ([ParseTQ6]).
+//   - An issuer's attribute names are those of OpenSSL 3.6.5 and of the objects
+//     TrustedQSL registers. TrustedQSL prints the names of the OpenSSL it is
+//     linked with ([BuildRequest]).
 //
 // Where go-gabbi chooses differently:
 //
@@ -158,10 +161,6 @@
 //     of at most 254 bytes. It accepts a block whose first body line is 254
 //     spaces followed by base64 text, with a shorter line later in the body,
 //     where OpenSSL fails.
-//   - An issuer that holds an attribute type OpenSSL has a short name for and
-//     go-gabbi's table lacks, such as businessCategory or description, is
-//     written with a dotted OID. This reaches the issuer in a signed request
-//     and the superseded check ([BuildRequest]).
 //
 // From being a library, or from the Go libraries it uses:
 //

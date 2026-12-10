@@ -104,3 +104,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------
+OpenSSL object names
+------------------------------------------------------------------------
+
+The files testdata/oneline/objects.txt and shortnames.go hold object
+identifiers and short names. They are the ones OpenSSL 3.6.5 defines in
+obj_mac.h, as printed by testdata/oneline/objects.c, plus those of the
+objects TrustedQSL registers. shortnames.go is generated from objects.txt.
+OpenSSL is covered by the following notice:
+
+Copyright 2000-2025 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License"). You may not use
+this file except in compliance with the License. You can obtain a copy
+in the file LICENSE in the source distribution or at
+https://www.openssl.org/source/license.html

@@ -180,8 +180,25 @@ static const struct ncase cases[] = {
 		{ 1, "2.5.4.46", PS, V("dnq") }, { 1, "0.9.2342.19200300.100.1.1", U8, V("uid") },
 		{ 1, "0.9.2342.19200300.100.1.25", IA5, V("dc") },
 		{ 1, "1.2.840.113549.1.9.1", IA5, V("e") }, END } },
-	{ "short names OpenSSL knows beyond go-gabbi's table", {
+	{ "businessCategory and unstructuredName", {
 		{ 1, "2.5.4.15", U8, V("bc") }, { 1, "1.2.840.113549.1.9.2", IA5, V("un") }, END } },
+	{ "description, name and organizationIdentifier", {
+		{ 1, "2.5.4.13", U8, V("d") }, { 1, "2.5.4.41", U8, V("n") },
+		{ 1, "2.5.4.97", U8, V("org") }, END } },
+	{ "EV jurisdiction types", {
+		{ 1, "1.3.6.1.4.1.311.60.2.1.1", U8, V("l") },
+		{ 1, "1.3.6.1.4.1.311.60.2.1.2", U8, V("s") },
+		{ 1, "1.3.6.1.4.1.311.60.2.1.3", PS, V("US") }, END } },
+	{ "object that is not an attribute type", {
+		{ 1, "1.2.840.113549.1.1.1", U8, V("x") }, END } },
+	{ "TrustedQSL object other than AROcallsign", {
+		{ 1, TQSL_OID_BASE "4", U8, V("291") },
+		{ 1, TQSL_OID_BASE "14", U8, V("US") }, END } },
+	{ "two-arc OID 1.3 as a type", { { 1, "1.3", U8, V("x") }, END } },
+	{ "short name that holds a slash", {
+		{ 1, "1.2.840.113549.1.1.15", U8, V("x") }, END } },
+	{ "unknown OID beside a TrustedQSL arc", {
+		{ 1, TQSL_OID_BASE "15", U8, V("x") }, END } },
 	{ "three 100-byte values, more than 255 characters", {
 		{ 1, "2.5.4.3", U8, V(A100) }, { 1, "2.5.4.10", U8, V(B100) },
 		{ 1, "2.5.4.11", U8, V(C100) }, END } },

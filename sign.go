@@ -188,8 +188,8 @@ type Report struct {
 //     (openssl_cert.cpp:853-906, 991-1075). The superseded check compares
 //     the issuer text and the full serial of the older certificate;
 //     TrustedQSL compares the serial as a C long and reads one outside it as
-//     -1 (openssl_cert.cpp:1064-1066). The issuer text has the gap in
-//     attribute names that [BuildRequest] describes. No match gives
+//     -1 (openssl_cert.cpp:1064-1066). The issuer text uses the attribute
+//     names [BuildRequest] describes. No match gives
 //     [ErrCertMismatch], or [ErrDateRange] when one matched all but the
 //     date.
 //  6. The QSO is signed. Any tCERT or tSTATION record it needs is written
@@ -649,20 +649,25 @@ func (s *signer) pick(d Date) (Credential, error) {
 // the superseded check (openssl_cert.cpp:1000, 1057) and for a signed
 // request's issuer (700, 709, 1882). Each attribute is written as "/SN=value",
 // or "+SN=value" when it shares an RDN with the one before. SN is the short
-// name from [shortName], or the dotted OID cut to 79 characters. In the value,
-// '/' and '+' get a backslash and each byte outside ' ' to '~' is written as
-// \xHH; the bytes are those OpenSSL holds for the value (see nameEntryData),
-// so a BMPString shows its two-byte units. Output stops before the first
-// attribute that would take it past 255 characters: that limit is the
-// 256-byte buffer TrustedQSL passes, less the NUL, and OpenSSL stops there.
+// name from [shortName], or the dotted OID cut to 79 characters. A short name
+// is written as it is, even when it holds '/' (RSA-SHA512/224). The names are
+// OpenSSL 3.6.5's, the version in the images the test fixtures come from,
+// plus those of the objects TrustedQSL registers. TrustedQSL prints the names
+// of the OpenSSL it is linked with, so a build against another version can
+// name a type that onelineName writes as an OID, or the reverse. In the
+// value, '/' and '+' get a backslash and each byte outside ' ' to '~' is
+// written as \xHH; the bytes are those OpenSSL holds for the value (see
+// nameEntryData), so a BMPString shows its two-byte units. Output stops
+// before the first attribute that would take it past 255 characters: that
+// limit is the 256-byte buffer TrustedQSL passes, less the NUL, and OpenSSL
+// stops there.
 //
 // A name OpenSSL cannot decode, including one over 1 MiB, gives "", as does
 // an empty one. In these cases onelineName differs from OpenSSL. A name that
 // is not DER gives "", where OpenSSL reads BER lengths. A name with an OID
 // arc above 2^31-1 gives "", because encoding/asn1 rejects the OID, where
 // OpenSSL prints the arc. Go's x509 parser rejects both kinds of name, so no
-// parsed certificate holds one. An attribute type OpenSSL names but
-// shortName does not is written as its dotted OID.
+// parsed certificate holds one.
 // testdata/oneline/openssl.txt records OpenSSL's output for each case.
 func onelineName(der []byte) string {
 	ents, ok := parseNameEntries(der)
@@ -854,49 +859,4 @@ func collectString(b, pieces []byte, depth int) ([]byte, bool) {
 		}
 	}
 	return b, true
-}
-
-// shortName returns OpenSSL's short name (obj_dat.h) for the attribute
-// types found in certificate names, plus AROcallsign, which TrustedQSL
-// registers (tqsllib.cpp:64-96), or "" for any other type.
-func shortName(oid string) string {
-	switch oid {
-	case "2.5.4.3":
-		return "CN"
-	case "2.5.4.4":
-		return "SN"
-	case "2.5.4.5":
-		return "serialNumber"
-	case "2.5.4.6":
-		return "C"
-	case "2.5.4.7":
-		return "L"
-	case "2.5.4.8":
-		return "ST"
-	case "2.5.4.9":
-		return "street"
-	case "2.5.4.10":
-		return "O"
-	case "2.5.4.11":
-		return "OU"
-	case "2.5.4.12":
-		return "title"
-	case "2.5.4.17":
-		return "postalCode"
-	case "2.5.4.42":
-		return "GN"
-	case "2.5.4.43":
-		return "initials"
-	case "2.5.4.46":
-		return "dnQualifier"
-	case "0.9.2342.19200300.100.1.1":
-		return "UID"
-	case "0.9.2342.19200300.100.1.25":
-		return "DC"
-	case "1.2.840.113549.1.9.1":
-		return "emailAddress"
-	case oidCallsign:
-		return "AROcallsign"
-	}
-	return ""
 }

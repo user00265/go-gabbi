@@ -1235,11 +1235,8 @@ func TestOnelineName(t *testing.T) {
 
 // onelineDifferences holds the rows of testdata/oneline/openssl.txt where
 // onelineName differs from X509_NAME_oneline, by label, with what
-// onelineName gives.
+// onelineName gives. The rows left are DER that onelineName does not read.
 var onelineDifferences = map[string]string{
-	// Both attribute types have names in OpenSSL's object table but not in
-	// shortName.
-	"short names OpenSSL knows beyond go-gabbi's table": "/2.5.4.15=bc/1.2.840.113549.1.9.2=un",
 	// onelineName reads DER only. Go's x509 parser rejects these lengths
 	// too, so no parsed certificate holds such a name.
 	"non-minimal length":                       "",
@@ -1257,7 +1254,13 @@ func TestOnelineNameMatchesOpenSSL(t *testing.T) {
 	label, n := "", 0
 	seen := map[string]bool{}
 	got := map[string]string{}
-	for i, line := range strings.Split(string(readTestdata(t, "oneline/openssl.txt")), "\n") {
+	oracle := string(readTestdata(t, "oneline/openssl.txt"))
+	if !strings.HasPrefix(oracle, opensslHeader) {
+		t.Fatalf("openssl.txt does not start with %q: both oracles must come "+
+			"from the OpenSSL version objects.txt names (see opensslHeader in "+
+			"shortname_test.go)", opensslHeader)
+	}
+	for i, line := range strings.Split(oracle, "\n") {
 		if strings.HasPrefix(line, "# ") {
 			label = line[2:]
 			continue
@@ -1301,6 +1304,15 @@ func TestOnelineNameMatchesOpenSSL(t *testing.T) {
 		"slash and plus in a value":    `/CN=A\/B\+C`,
 		"two-entry RDN then a new RDN": "/CN=A+O=B/OU=C",
 		"INTEGER 5":                    "",
+		// Names OpenSSL gives from its whole object table.
+		"businessCategory and unstructuredName":        "/businessCategory=bc/unstructuredName=un",
+		"description, name and organizationIdentifier": "/description=d/name=n/organizationIdentifier=org",
+		"EV jurisdiction types":                        "/jurisdictionL=l/jurisdictionST=s/jurisdictionC=US",
+		"object that is not an attribute type":         "/rsaEncryption=x",
+		"TrustedQSL object other than AROcallsign":     "/dxccEntity=291/tqslCRQCountry=US",
+		"two-arc OID 1.3 as a type":                    "/ORG=x",
+		"short name that holds a slash":                "/RSA-SHA512/224=x",
+		"unknown OID beside a TrustedQSL arc":          "/1.3.6.1.4.1.12348.1.15=x",
 	} {
 		if got[l] != want {
 			t.Errorf("%s: onelineName = %q, want %q", l, got[l], want)

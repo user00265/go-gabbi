@@ -84,14 +84,12 @@ type Request struct {
 // does not check the error value of ASN1_INTEGER_get (openssl_cert.cpp:711).
 //
 // The signer's issuer, written to TQSL_CRQ_SIGNATURE_CERT_ISSUER, is OpenSSL's
-// one-line form. go-gabbi's table of short names holds CN, SN, serialNumber, C,
-// L, ST, street, O, OU, title, postalCode, GN, initials, dnQualifier, UID, DC,
-// emailAddress and AROcallsign. An attribute type that OpenSSL has a short
-// name for and the table lacks, such as businessCategory or description, is
-// written as its dotted OID, so an issuer that holds one gives text that
-// differs from TrustedQSL's. The ARRL CA certificates in testdata/ca hold only
-// types in the table. The superseded check in [Sign] builds the same text and
-// is affected the same way.
+// one-line form. Each attribute type is written with the short name OpenSSL
+// 3.6.5 gives its OID, including the objects TrustedQSL registers such as
+// AROcallsign, or as the dotted OID when OpenSSL has no name. The superseded
+// check in [Sign] builds the same text. A TrustedQSL linked with another
+// OpenSSL version can name a type that go-gabbi writes as an OID, or the
+// reverse.
 //
 // The CSR subject holds a non-ASCII name the way TrustedQSL writes it: the
 // name's UTF-8 bytes are encoded a second time as Latin-1 text
