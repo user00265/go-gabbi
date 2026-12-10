@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -140,15 +141,28 @@ func readRequestFields(t testing.TB, data []byte) []requestField {
 // tq5KnownGaps lists golden cases that should pass and do not yet, each with
 // the audit finding that explains it. A later task deletes an entry when it
 // corrects the library.
-var tq5KnownGaps = map[string]string{
-	"nonascii":  "F-2",
-	"longemail": "F-1",
+var tq5KnownGaps = map[string]string{}
+
+// tq5Differences lists golden cases where BuildRequest refuses on purpose
+// what TrustedQSL writes. The golden test checks the fixture and the refusal
+// instead of the bytes.
+var tq5Differences = map[string]string{
+	"longemail": "TrustedQSL keeps a 150-byte email in TQSL_CRQ_EMAIL and leaves it out of the CSR subject",
 }
 
 // TestBuildRequestTrustedQSLGolden builds each tq5 case with BuildRequest and
 // compares it with the request TrustedQSL wrote, for every fixture version.
 func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
+	cases := map[string]bool{}
+	for _, name := range caseNames(t, "tq5") {
+		cases[name] = true
+	}
+	for name := range tq5Differences {
+		if !cases[name] {
+			t.Errorf("tq5Differences[%q] is not a case in testdata/tq5/cases", name)
+		}
+	}
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {
 			block, _ := pem.Decode(readTestdata(t, "tq5/"+version+"/signer.pem"))
@@ -205,6 +219,10 @@ func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 					gold := readRequestFields(t, goldenBytes)
 					if r.Kind != NewRequest {
 						r.Signer = &cred
+					}
+					if why, ok := tq5Differences[name]; ok {
+						checkTQ5Difference(t, cfg, version, name, r, gold, why)
+						return
 					}
 					gotBytes, _, err := BuildRequest(cfg, r, Ident{Program: "TQSL", Version: version}, rand.Reader)
 					if err != nil {
@@ -275,6 +293,369 @@ func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkTQ5Difference checks a case listed in tq5Differences: what the
+// fixture holds, and that BuildRequest refuses the request.
+func checkTQ5Difference(t *testing.T, cfg *Config, version, name string, r Request, gold []requestField, why string) {
+	t.Helper()
+	if name != "longemail" {
+		t.Fatalf("no check for difference %q: %s", name, why)
+	}
+	// openssl_cert.cpp:675-677: the emailAddress entry is added with its
+	// result ignored. OpenSSL refuses an IA5String over 128 bytes, so the
+	// CSR subject has no email while TQSL_CRQ_EMAIL (:634) holds all 150.
+	csr, _ := parseRequestCSR(t, gold)
+	if subjectEntry(t, csr.RawSubject, oidEmailAddress) != nil {
+		t.Errorf("TrustedQSL %s fixture has an emailAddress in the CSR subject", version)
+	}
+	if subjectEntry(t, csr.RawSubject, oidAROCallsign) == nil || subjectEntry(t, csr.RawSubject, oidCommonName) == nil {
+		t.Errorf("TrustedQSL %s fixture lost its callsign or name from the CSR subject", version)
+	}
+	if got := fieldValue(t, gold, "TQSL_CRQ_EMAIL"); len(got) != 150 || got != r.Email {
+		t.Errorf("TQSL_CRQ_EMAIL is %d bytes, want the case's 150-byte email", len(got))
+	}
+	// go-gabbi does not reproduce the silent omission: an email over 128
+	// bytes is an error.
+	_, _, err := BuildRequest(cfg, r, Ident{Program: "TQSL", Version: version}, rand.Reader)
+	if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "Email is 150 bytes, the limit is 128") {
+		t.Errorf("BuildRequest on the 150-byte email: %v", err)
+	}
+}
+
+const (
+	oidAROCallsign  = "1.3.6.1.4.1.12348.1.1"
+	oidCommonName   = "2.5.4.3"
+	oidEmailAddress = "1.2.840.113549.1.9.1"
+)
+
+// subjectEntry returns the DER of the RDN holding oid in a DER Name, or nil.
+func subjectEntry(t testing.TB, rawName []byte, oid string) []byte {
+	t.Helper()
+	var seq asn1.RawValue
+	if rest, err := asn1.Unmarshal(rawName, &seq); err != nil || len(rest) != 0 {
+		t.Fatalf("bad name: %v", err)
+	}
+	for rest := seq.Bytes; len(rest) > 0; {
+		var set asn1.RawValue
+		var err error
+		if rest, err = asn1.Unmarshal(rest, &set); err != nil {
+			t.Fatal(err)
+		}
+		var atv struct {
+			OID   asn1.ObjectIdentifier
+			Value asn1.RawValue
+		}
+		if _, err := asn1.Unmarshal(set.Bytes, &atv); err != nil {
+			t.Fatal(err)
+		}
+		if atv.OID.String() == oid {
+			return set.FullBytes
+		}
+	}
+	return nil
+}
+
+// csrNameDiff says what BuildRequest does with a value OpenSSL accepts. When
+// as is set, BuildRequest gives the entry of that other row. Otherwise it
+// returns an error wrapping ErrInvalidRequest that contains errText.
+type csrNameDiff struct{ as, errText, why string }
+
+// csrNameDifferences lists the rows of testdata/csrname/openssl.txt where
+// OpenSSL accepts the value and BuildRequest does not give the same entry.
+var csrNameDifferences = map[string]csrNameDiff{
+	"callsign 21 bytes":  {errText: "Callsign is 21 bytes", why: "TQSL_CERT_REQ.callSign holds 20 bytes (tqsllib.h:48)"},
+	"callsign 100 bytes": {errText: "Callsign is 100 bytes", why: "the 20-byte callSign buffer, tqsllib.h:48"},
+	"callsign 300 bytes": {errText: "Callsign is 300 bytes", why: "the 20-byte callSign buffer, tqsllib.h:48"},
+	"callsign empty": {errText: "Missing parameter: Call Sign",
+		why: "tqsl_check_parm refuses an empty callsign (openssl_cert.cpp:544)"},
+	"callsign with UTF-8 e acute": {errText: "invalid callsign", why: "go-gabbi's callsign check; TrustedQSL's library has none"},
+	"callsign with a lone 0xe9":   {errText: "invalid text", why: "BuildRequest takes text and a lone 0xe9 is not UTF-8"},
+	"callsign lower case":         {as: "callsign KF0TST", why: "BuildRequest upper-cases the callsign, as the wizard does (crqwiz.cpp:1575)"},
+	"name 64 bytes":               {errText: "Name is 64 bytes", why: "TQSL_CERT_REQ.name holds 60 bytes (tqsllib.h:49)"},
+	"name with a lone 0xe9":       {errText: "invalid text", why: "BuildRequest takes text and a lone 0xe9 is not UTF-8"},
+}
+
+// csrNameRefused gives, for each row OpenSSL refuses, the text the error
+// from BuildRequest must contain. TrustedQSL leaves the entry out of the
+// subject and goes on.
+var csrNameRefused = map[string]string{
+	"name 65 bytes":               "Name is 65 bytes",
+	"name 100 bytes":              "Name is 100 bytes",
+	"name 33 two-byte characters": "Name is 66 bytes",
+	"name empty":                  "Missing parameter: Name",
+	"email 129 bytes":             "Email is 129 bytes",
+	"email 150 bytes":             "Email is 150 bytes",
+	"email 180 bytes":             "Email is 180 bytes",
+	"email with UTF-8 e acute":    "email must be IA5",
+	"email with a lone 0xe9":      "invalid text",
+	"email empty":                 "Missing parameter: Email address",
+}
+
+type csrNameRow struct {
+	label, kind string
+	value, der  []byte
+}
+
+func readCSRNameRows(t testing.TB) []csrNameRow {
+	t.Helper()
+	var rows []csrNameRow
+	label := ""
+	for i, line := range strings.Split(string(readTestdata(t, "csrname/openssl.txt")), "\n") {
+		if strings.HasPrefix(line, "# ") {
+			label = line[2:]
+			continue
+		}
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 3 {
+			t.Fatalf("testdata/csrname/openssl.txt:%d: want 3 tab-separated fields, got %d in %q", i+1, len(f), line)
+		}
+		value, err := hex.DecodeString(f[1])
+		if err != nil {
+			t.Fatalf("testdata/csrname/openssl.txt:%d: %v", i+1, err)
+		}
+		row := csrNameRow{label: label, kind: f[0], value: value}
+		if f[2] != "failed" {
+			if row.der, err = hex.DecodeString(f[2]); err != nil {
+				t.Fatalf("testdata/csrname/openssl.txt:%d: %v", i+1, err)
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// TestBuildRequestSubjectMatchesOpenSSL compares the CSR subject BuildRequest
+// writes with testdata/csrname/openssl.txt, which holds what
+// X509_NAME_add_entry_by_NID gives for each value as tqsl_createCertRequest
+// calls it (openssl_cert.cpp:669-677). Where OpenSSL refuses a value,
+// TrustedQSL leaves the entry out of the subject and goes on; BuildRequest
+// returns an error instead. The rows in csrNameDifferences are the other
+// differences.
+func TestBuildRequestSubjectMatchesOpenSSL(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	rows := readCSRNameRows(t)
+	if len(rows) < 25 {
+		t.Fatalf("read %d rows, want at least 25", len(rows))
+	}
+	oids := map[string]string{"AROcallsign": oidAROCallsign, "commonName": oidCommonName, "emailAddress": oidEmailAddress}
+	entry := map[string][]byte{}
+	accepted := map[string]bool{}
+	for _, row := range rows {
+		if row.der != nil {
+			entry[row.label] = subjectEntry(t, row.der, oids[row.kind])
+			accepted[row.label] = true
+		} else if _, ok := csrNameRefused[row.label]; !ok {
+			t.Errorf("row %q is refused by OpenSSL and has no csrNameRefused entry", row.label)
+		}
+	}
+	for label, d := range csrNameDifferences {
+		if !accepted[label] {
+			t.Errorf("csrNameDifferences[%q] is not a row OpenSSL accepted", label)
+		}
+		if d.as != "" && !accepted[d.as] {
+			t.Errorf("csrNameDifferences[%q] refers to %q, which is not an accepted row", label, d.as)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.label, func(t *testing.T) {
+			r := sampleRequest()
+			switch row.kind {
+			case "AROcallsign":
+				r.Callsign = string(row.value)
+			case "commonName":
+				r.Name = string(row.value)
+			case "emailAddress":
+				r.Email = string(row.value)
+			}
+			b, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
+			wantErr := ""
+			if row.der == nil {
+				wantErr = csrNameRefused[row.label]
+			}
+			diff, hasDiff := csrNameDifferences[row.label]
+			if hasDiff && diff.as == "" {
+				wantErr = diff.errText
+			}
+			if wantErr != "" {
+				if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), wantErr) {
+					t.Fatalf("BuildRequest: %v, want an ErrInvalidRequest error containing %q", err, wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			csr, _ := parseRequestCSR(t, readRequestFields(t, b))
+			got := subjectEntry(t, csr.RawSubject, oids[row.kind])
+			want := entry[row.label]
+			if hasDiff {
+				want = entry[diff.as]
+				if bytes.Equal(got, entry[row.label]) {
+					t.Errorf("BuildRequest now matches OpenSSL; remove %q from csrNameDifferences", row.label)
+				}
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("subject entry %x, want %x", got, want)
+			}
+		})
+	}
+}
+
+// TestBuildRequestNonASCIISubject pins decision 3b. TrustedQSL passes the
+// UTF-8 name to X509_NAME_add_entry_by_NID as MBSTRING_ASC, which reads it
+// as Latin-1 (openssl_cert.cpp:672-674), so the CSR commonName holds the
+// name's UTF-8 bytes encoded a second time. TQSL_CRQ_NAME keeps the name as
+// written. BuildRequest writes the same bytes as the fixtures from both
+// TrustedQSL versions.
+func TestBuildRequestNonASCIISubject(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	const wantCN = "0c134a6f73c383c2a920c383c291616e64c383c2ba"
+	r := loadTQ5Case(t, "nonascii")
+	if r.Name != "José Ñandú" {
+		t.Fatalf("case name %q", r.Name)
+	}
+	b, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := readRequestFields(t, b)
+	builtCSR, _ := parseRequestCSR(t, built)
+	if got := fieldValue(t, built, "TQSL_CRQ_NAME"); got != "José Ñandú" {
+		t.Errorf("TQSL_CRQ_NAME = %q", got)
+	}
+	for _, v := range fixtureVersions() {
+		t.Run(v, func(t *testing.T) {
+			gold := readRequestFields(t, readTestdata(t, "tq5/"+v+"/nonascii.tq5"))
+			csr, _ := parseRequestCSR(t, gold)
+			var atv struct {
+				OID   asn1.ObjectIdentifier
+				Value asn1.RawValue
+			}
+			cn := subjectEntry(t, csr.RawSubject, oidCommonName)
+			if len(cn) < 3 {
+				t.Fatal("fixture CSR subject has no commonName")
+			}
+			if _, err := asn1.Unmarshal(cn[2:], &atv); err != nil {
+				t.Fatal(err)
+			}
+			if got := hex.EncodeToString(atv.Value.FullBytes); got != wantCN {
+				t.Fatalf("fixture commonName %s, want %s", got, wantCN)
+			}
+			if got := fieldValue(t, gold, "TQSL_CRQ_NAME"); got != r.Name {
+				t.Errorf("fixture TQSL_CRQ_NAME = %q", got)
+			}
+			if !bytes.Equal(builtCSR.RawSubject, csr.RawSubject) {
+				t.Fatalf("subject %x, TrustedQSL %x", builtCSR.RawSubject, csr.RawSubject)
+			}
+		})
+	}
+}
+
+// TestBuildRequestLongEmail pins the owner's decision of 2026-12-09.
+// OpenSSL refuses an emailAddress over 128 bytes, TrustedQSL ignores the
+// failure (openssl_cert.cpp:675-677) and writes a request whose CSR has no
+// email while TQSL_CRQ_EMAIL holds it, as the longemail fixture shows
+// (checked in TestBuildRequestTrustedQSLGolden). BuildRequest returns an
+// error for an email over 128 bytes.
+func TestBuildRequestLongEmail(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	for _, n := range []int{128, 129, 180} {
+		r := sampleRequest()
+		r.Email = "a@" + strings.Repeat("b", n-4) + ".c"
+		b, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
+		if n == 128 {
+			if err != nil {
+				t.Fatalf("128 bytes: %v", err)
+			}
+			csr, _ := parseRequestCSR(t, readRequestFields(t, b))
+			if subjectEntry(t, csr.RawSubject, oidEmailAddress) == nil {
+				t.Error("128-byte email missing from the CSR subject")
+			}
+			continue
+		}
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "Email") {
+			t.Errorf("%d bytes: %v", n, err)
+		}
+	}
+}
+
+// TestBuildRequestIdentLimit: TrustedQSL writes TQSL_IDENT through
+// snprintf into char buf[200] (openssl_cert.cpp:508, 628-630), so the text
+// holds 199 bytes. Its own text is built from version numbers and always fits;
+// the caller's Program and Version can overrun it, which is an error here.
+func TestBuildRequestIdentLimit(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	major, minor := cfg.Version()
+	rest := fmt.Sprintf(": 1.2, Lib: V%s, Config: %d.%d", tqslLibVersion, major, minor)
+	for _, tc := range []struct {
+		size int
+		ok   bool
+	}{{199, true}, {200, false}} {
+		id := Ident{Program: strings.Repeat("p", tc.size-len(rest)), Version: "1.2"}
+		b, _, err := BuildRequest(cfg, sampleRequest(), id, rand.Reader)
+		if !tc.ok {
+			if !errors.Is(err, ErrInvalidRequest) || !errors.Is(err, ErrInvalidIdent) || !strings.Contains(err.Error(), "200 bytes") {
+				t.Errorf("%d bytes: %v", tc.size, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%d bytes: %v", tc.size, err)
+		}
+		if got := fieldValue(t, readRequestFields(t, b), "TQSL_IDENT"); len(got) != tc.size {
+			t.Errorf("TQSL_IDENT is %d bytes, want %d", len(got), tc.size)
+		}
+	}
+}
+
+// TestBuildRequestFieldLimits checks the sizes of TQSL_CERT_REQ's fields
+// (tqsllib.h:48-54, 116-134). TrustedQSL's callers copy into fixed buffers;
+// BuildRequest returns an error for a longer value, after trimming.
+func TestBuildRequestFieldLimits(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	for _, tc := range []struct {
+		field string
+		limit int
+		set   func(*Request, string)
+		fill  string
+	}{
+		{"Callsign", 20, func(r *Request, v string) { r.Callsign = v }, "K1" + strings.Repeat("A", 18)},
+		{"Name", 60, func(r *Request, v string) { r.Name = v }, strings.Repeat("n", 60)},
+		{"Address1", 80, func(r *Request, v string) { r.Address1 = v }, strings.Repeat("a", 80)},
+		{"Address2", 80, func(r *Request, v string) { r.Address2 = v }, strings.Repeat("a", 80)},
+		{"City", 80, func(r *Request, v string) { r.City = v }, strings.Repeat("c", 80)},
+		{"State", 80, func(r *Request, v string) { r.State = v }, strings.Repeat("s", 80)},
+		{"Postal", 20, func(r *Request, v string) { r.Postal = v }, strings.Repeat("9", 20)},
+		{"Country", 80, func(r *Request, v string) { r.Country = v }, strings.Repeat("u", 80)},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			r := sampleRequest()
+			tc.set(&r, "  "+tc.fill+"  ")
+			if _, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader); err != nil {
+				t.Fatalf("%d bytes plus white space: %v", tc.limit, err)
+			}
+			tc.set(&r, tc.fill+"A")
+			_, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
+			if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("%d bytes: %v", tc.limit+1, err)
+			}
+		})
+	}
+	t.Run("counts bytes", func(t *testing.T) {
+		r := sampleRequest()
+		r.City = strings.Repeat("é", 41)
+		if _, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("82 bytes in 41 characters: %v", err)
+		}
+		r.City = strings.Repeat("é", 40)
+		if _, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader); err != nil {
+			t.Fatalf("80 bytes in 40 characters: %v", err)
+		}
+	})
 }
 
 func sampleRequest() Request {
@@ -613,34 +994,152 @@ func TestBuildRequestValidation(t *testing.T) {
 	}
 }
 
-// TrustedQSL 9b30153: openssl_cert.cpp:853-905, 909-982 and
-// tqsllib.cpp:884-947. It compares UTC dates and accepts diff < 180.
-func TestBuildRequestRenewalExpiryBoundary(t *testing.T) {
+// renewalCredential returns requestCredential with the certificate expiring
+// at notAfter.
+func renewalCredential(t testing.TB, notAfter time.Time) Credential {
+	t.Helper()
+	c := requestCredential(t)
+	cert := *c.Cert
+	x := *cert.X509
+	x.NotAfter = notAfter
+	cert.X509 = &x
+	c.Cert = &cert
+	return c
+}
+
+// TestBuildRequestDoesNotCheckRenewalWindow: tqsl_createCertRequest has no
+// renewal check (openssl_cert.cpp:497-740). TrustedQSL's application makes it
+// with tqsl_isCertificateRenewable (apps/tqsl.cpp:7501-7514), which is
+// Certificate.Renewable here, so BuildRequest builds a renewal for a
+// certificate that expired long ago.
+func TestBuildRequestDoesNotCheckRenewalWindow(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
-	cred := requestCredential(t)
-	now := time.Now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	for _, days := range []int{179, 180, 181} {
-		for _, hour := range []int{0, 23} {
-			t.Run(fmt.Sprintf("%d_days_hour_%d", days, hour), func(t *testing.T) {
-				c := cred
-				cert := *c.Cert
-				x := *cert.X509
-				x.NotAfter = today.AddDate(0, 0, -days).Add(time.Duration(hour) * time.Hour)
-				cert.X509 = &x
-				c.Cert = &cert
-				r := sampleRequest()
-				r.Kind = Renewal
-				r.Signer = &c
-				_, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
-				if DateOf(time.Now()) != DateOf(today) {
-					t.Skip("UTC date changed during test")
-				}
-				if days == 179 && err != nil || days >= 180 && (!errors.Is(err, ErrExpired) || !errors.Is(err, ErrInvalidRequest)) {
-					t.Fatalf("expiry at %s: %v", x.NotAfter, err)
-				}
-			})
+	for _, notAfter := range []time.Time{
+		time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2000, 6, 30, 23, 59, 59, 0, time.UTC),
+	} {
+		cred := renewalCredential(t, notAfter)
+		r := sampleRequest()
+		r.Kind, r.Signer = Renewal, &cred
+		if _, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader); err != nil {
+			t.Errorf("certificate expired %s: %v", notAfter.Format(time.DateOnly), err)
 		}
+	}
+}
+
+// TestBuildRequestSignedSerial: TrustedQSL prints ASN1_INTEGER_get as %ld
+// and ignores its error value (openssl_cert.cpp:711), so a serial above the
+// largest C long is written as -1. BuildRequest writes the full decimal
+// serial.
+func TestBuildRequestSignedSerial(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	for _, serial := range []string{"1", "9223372036854775807", "9223372036854775808", "1180591620717411303424"} {
+		cred := requestCredential(t)
+		x := *cred.Cert.X509
+		x.SerialNumber, _ = new(big.Int).SetString(serial, 10)
+		cert := *cred.Cert
+		cert.X509 = &x
+		cred.Cert = &cert
+		r := sampleRequest()
+		r.Kind, r.Signer = Additional, &cred
+		f, _ := buildTestRequest(t, cfg, r)
+		if got := fieldValue(t, f, "TQSL_CRQ_SIGNATURE_CERT_SERIAL"); got != serial {
+			t.Errorf("serial %s written as %q", serial, got)
+		}
+	}
+}
+
+func certExpiring(notAfter time.Time) *Certificate {
+	return &Certificate{X509: &x509.Certificate{NotAfter: notAfter}}
+}
+
+// TestCertificateRenewable checks the date rule of tqsl_isCertificateRenewable
+// (openssl_cert.cpp:932-936, 977-982) with fixed clocks. The day counts in
+// the rows that cross a leap day and a year boundary are in
+// testdata/subtractdates/tqsl-2.8.8.txt.
+func TestCertificateRenewable(t *testing.T) {
+	utc := func(y int, m time.Month, d, h, min int) time.Time { return time.Date(y, m, d, h, min, 0, 0, time.UTC) }
+	expiry := utc(2023, 11, 20, 23, 59)
+	for _, tc := range []struct {
+		name   string
+		cert   *Certificate
+		now    time.Time
+		window int
+		want   bool
+	}{
+		{"expires later today", certExpiring(expiry), utc(2023, 11, 20, 0, 0), 180, true},
+		{"expires tomorrow", certExpiring(expiry), utc(2023, 11, 19, 12, 0), 180, true},
+		{"expired yesterday", certExpiring(expiry), utc(2023, 11, 21, 0, 0), 180, true},
+		// 2023-11-20 to 2024-05-17 is 179 days and to 05-18 is 180, across a
+		// year boundary and the leap day 2024-02-29.
+		{"179 days after, leap day and new year between", certExpiring(expiry), utc(2024, 5, 17, 23, 59), 180, true},
+		{"180 days after", certExpiring(expiry), utc(2024, 5, 18, 0, 0), 180, false},
+		{"181 days after", certExpiring(expiry), utc(2024, 5, 19, 0, 0), 180, false},
+		// 2024-09-01 to 2025-02-27 is 179 days and to 02-28 is 180, across a
+		// year boundary.
+		{"179 days after, new year between", certExpiring(utc(2024, 9, 1, 0, 0)), utc(2025, 2, 27, 23, 59), 180, true},
+		{"180 days after, new year between", certExpiring(utc(2024, 9, 1, 0, 0)), utc(2025, 2, 28, 0, 0), 180, false},
+		{"window 30, day 29", certExpiring(expiry), utc(2023, 12, 19, 0, 0), 30, true},
+		{"window 30, day 30", certExpiring(expiry), utc(2023, 12, 20, 0, 0), 30, false},
+		{"window 0, expired yesterday", certExpiring(expiry), utc(2023, 11, 21, 0, 0), 0, false},
+		{"window 0, expires today", certExpiring(expiry), utc(2023, 11, 20, 12, 0), 0, true},
+		{"window -5, expired yesterday", certExpiring(expiry), utc(2023, 11, 21, 0, 0), -5, false},
+		{"window -5, not expired", certExpiring(expiry), utc(2023, 11, 1, 0, 0), -5, true},
+		// The date is the UTC date of now: 2024-05-17 20:00 at UTC-5 is
+		// 2024-05-18 01:00 UTC.
+		{"UTC date of a local clock", certExpiring(expiry), time.Date(2024, 5, 17, 20, 0, 0, 0, time.FixedZone("UTC-5", -5*3600)), 180, false},
+		// 2023-11-21 03:00 at UTC+5 is 2023-11-20 22:00 UTC. The UTC date
+		// gives 180 days on 2024-05-18, the local date 179.
+		{"expiry held in another zone", certExpiring(time.Date(2023, 11, 21, 3, 0, 0, 0, time.FixedZone("UTC+5", 5*3600))), utc(2024, 5, 18, 0, 0), 180, false},
+		{"nil certificate", nil, utc(2023, 11, 1, 0, 0), 180, false},
+		{"no X509", &Certificate{}, utc(2023, 11, 1, 0, 0), 180, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cert.Renewable(tc.now, tc.window); got != tc.want {
+				t.Errorf("Renewable(%s, %d) = %v, want %v", tc.now.Format(time.RFC3339), tc.window, got, tc.want)
+			}
+		})
+	}
+	if DefaultRenewalWindow != 180 {
+		t.Errorf("DefaultRenewalWindow = %d", DefaultRenewalWindow)
+	}
+}
+
+// TestSubtractDatesMatchesTrustedQSL compares subtractDates with
+// testdata/subtractdates/subtractdates.c, which runs tqsl_subtractDates on
+// each pair of dates, and checks that Renewable agrees with the day count for
+// every pair: a certificate expiring on the first date is renewable on the
+// second when the count is below the window.
+func TestSubtractDatesMatchesTrustedQSL(t *testing.T) {
+	n := 0
+	for i, line := range strings.Split(string(readTestdata(t, "subtractdates/tqsl-2.8.8.txt")), "\n") {
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 3 {
+			t.Fatalf("testdata/subtractdates/tqsl-2.8.8.txt:%d: malformed line %q", i+1, line)
+		}
+		a, errA := ParseDate(f[0])
+		b, errB := ParseDate(f[1])
+		want, errW := strconv.Atoi(f[2])
+		if errA != nil || errB != nil || errW != nil {
+			t.Fatalf("testdata/subtractdates/tqsl-2.8.8.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		if got := subtractDates(a, b); got != want {
+			t.Errorf("subtractDates(%s, %s) = %d; TrustedQSL gives %d", a, b, got, want)
+		}
+		expiry := time.Date(a.Year, a.Month, a.Day, 23, 59, 59, 0, time.UTC)
+		now := time.Date(b.Year, b.Month, b.Day, 0, 0, 0, 0, time.UTC)
+		for _, window := range []int{DefaultRenewalWindow, 30} {
+			if got := certExpiring(expiry).Renewable(now, window); got != (want < window) {
+				t.Errorf("Renewable expiring %s at %s, window %d = %v, day count %d", a, b, window, got, want)
+			}
+		}
+	}
+	if n < 300 {
+		t.Fatalf("read %d pairs, want at least 300", n)
 	}
 }
 
@@ -730,15 +1229,36 @@ func TestBuildRequestNoProviders(t *testing.T) {
 	}
 }
 
+// FuzzBuildRequest checks that every refusal wraps ErrInvalidRequest and that
+// every request re-parses, with a CSR that parses too. The fields in order are
+// callsign, name, email, address 1 and 2, city, state, postal code, country.
 func FuzzBuildRequest(f *testing.F) {
-	f.Add(byte(0), "KF0TST")
+	valid := []string{"KF0TST", "John Q Public", "john@example.org", "1 Main Street", "Apt 2", "Doña Ana", "NM", "88001", "USA"}
+	limits := []int{20, 60, 128, 80, 80, 80, 80, 20, 80}
+	for i, v := range valid {
+		f.Add(byte(i), v)
+		f.Add(byte(i), strings.Repeat("a", limits[i]))
+		f.Add(byte(i), strings.Repeat("a", limits[i]+1))
+	}
+	f.Add(byte(1), "José Ñandú")
+	f.Add(byte(2), "é@b.c")
+	f.Add(byte(2), "a@"+strings.Repeat("b", 124)+".c")
 	f.Add(byte(1), "\x00")
+	f.Add(byte(5), "\xe9")
+	f.Add(byte(3), " \t a \n\n<eor> ")
 	cfg := loadTestConfig(f, "config-11.35.xml")
 	f.Fuzz(func(t *testing.T, which byte, value string) {
 		r := sampleRequest()
 		// Keep the other fields valid so mutations can reach CSR generation.
 		fields := []*string{&r.Callsign, &r.Name, &r.Email, &r.Address1, &r.Address2, &r.City, &r.State, &r.Postal, &r.Country}
 		*fields[int(which)%len(fields)] = value
-		_, _, _ = BuildRequest(cfg, r, Ident{}, rand.Reader)
+		b, _, err := BuildRequest(cfg, r, Ident{}, rand.Reader)
+		if err != nil {
+			if !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("error does not wrap ErrInvalidRequest: %v", err)
+			}
+			return
+		}
+		parseRequestCSR(t, readRequestFields(t, b))
 	})
 }
