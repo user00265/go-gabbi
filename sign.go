@@ -259,15 +259,15 @@ type Report struct {
 // reported per QSO.
 //
 // When no certificate that is unexpired and not superseded has the
-// station's callsign and DXCC entity, the TrustedQSL application exits 4
-// before it reads the log (apps/tqsl.cpp:2165, 2227-2236). Sign makes no
-// such check up front. Each
-// QSO that reaches the certificate lookup fails with ErrCertMismatch, which
-// also wraps ErrExpired when only expired certificates matched. Under
-// Compliant and All, Sign then returns ErrNoQSOs; under Abort it returns
-// the *QSOError of the first failed QSO. A QSO whose date no matching
-// certificate covers fails with ErrDateRange instead, and TrustedQSL also
-// reports that per QSO (tqslconvert.cpp:1551-1554).
+// station's callsign and DXCC entity, the TrustedQSL application run from the
+// command line exits 4 before it reads the log (apps/tqsl.cpp:2165,
+// 2227-2236). Sign makes no such check up front. Each QSO that reaches the
+// certificate lookup fails with ErrCertMismatch, which also wraps ErrExpired
+// when only expired certificates matched. Under Compliant and All, Sign then
+// returns ErrNoQSOs; under Abort it returns the *QSOError of the first failed
+// QSO. A QSO whose date no matching certificate covers fails with
+// ErrDateRange instead, and TrustedQSL also reports that per QSO
+// (tqslconvert.cpp:1551-1554).
 //
 // Status 12, TrustedQSL's fallback for a status it cannot name
 // (apps/tqsl.cpp:208), and 13, a locked duplicate database (2262, 2272),

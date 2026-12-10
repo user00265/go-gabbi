@@ -841,8 +841,9 @@ func compareGAbbIRecords(t *testing.T, got, want []gRecord) {
 }
 
 // TestStationWithoutStateSigns: TrustedQSL's library signs a US station with
-// no state (the editor refuses it, apps/tqslwiz.cpp:1199-1204). go-gabbi
-// must produce the same records, and must say which field is unselected.
+// no state (the editor stops its first Next, apps/tqslwiz.cpp:1199-1206).
+// go-gabbi must produce the same records, and must say which field is
+// unselected.
 func TestStationWithoutStateSigns(t *testing.T) {
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {

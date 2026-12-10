@@ -81,8 +81,8 @@ const (
 	intypeBadZone = 4
 
 	flagUpper = 1
-	// flagSelNxt marks a field the station editor will not let the user pass
-	// without a selection (TQSL_LOCATION_FIELD_SELNXT, location.h:17).
+	// flagSelNxt marks a field the station editor asks the user to select
+	// (TQSL_LOCATION_FIELD_SELNXT, location.h:17).
 	flagSelNxt = 4
 )
 
@@ -159,11 +159,13 @@ func stationErr(field, format string, args ...any) error {
 //     sign or a leading space there. This package does not.
 //
 // Left to the calling application, because TrustedQSL's library accepts the
-// station and only its editor insists:
+// station and only its editor checks these:
 //
 //   - A required subdivision (US state, Canadian province, Japanese
-//     prefecture, Finnish kunta). The editor refuses to continue without one
-//     (apps/tqslwiz.cpp:1199-1204). Use [Config.UnselectedStationFields] to
+//     prefecture, Finnish kunta). The editor shows "You must select a ..."
+//     and stops the first Next (apps/tqslwiz.cpp:1199-1206); its page-change
+//     handler lets the next Next through while the grid text is unchanged
+//     (apps/tqslwiz.cpp:1264-1282). Use [Config.UnselectedStationFields] to
 //     find out which are missing.
 //   - Whether a well-formed grid fits the station. The editor only warns
 //     about a grid that does not match the DXCC entity or primary
@@ -194,14 +196,15 @@ func (c *Config) ValidateStation(st Station) error {
 }
 
 // UnselectedStationFields returns the GAbbI ids of the fields that TrustedQSL's
-// station editor would make the user fill in before it lets them continue, and
-// that st leaves empty. They are the fields flagged "must be selected" in the
-// configuration (flags="4", TQSL_LOCATION_FIELD_SELNXT, location.h:17) on the
-// pages st reaches: for a US station without a state it returns US_STATE. The
-// editor refuses such a station (apps/tqslwiz.cpp:1199-1204); TrustedQSL's
-// library and [Config.ValidateStation] accept it, so an application calls this
-// to ask the user before it signs. The ids are in page order, and the result is
-// nil when there are none.
+// station editor asks the user to select, and that st leaves empty. They are
+// the fields flagged "must be selected" in the configuration (flags="4",
+// TQSL_LOCATION_FIELD_SELNXT, location.h:17) on the pages st reaches: for a US
+// station without a state it returns US_STATE. The editor stops the first Next
+// on such a station and lets the next one through while the grid text is
+// unchanged (apps/tqslwiz.cpp:1199-1206, 1264-1282); TrustedQSL's library and
+// [Config.ValidateStation] accept it, so an application calls this to ask the
+// user before it signs. The ids are in page order, and the result is nil when
+// there are none.
 //
 // For an invalid station it returns the error [Config.ValidateStation] returns,
 // which wraps [ErrConfig] for a faulty configuration page, and for a nil Config
@@ -264,7 +267,7 @@ func (c *Config) checkPages() error {
 // configuration page order, with canonical values, leaving out empty values
 // and BADZONE fields. It is the single source for the tSTATION record and
 // the station part of the sign data. It also returns the ids of the fields on
-// the reached pages that the editor requires and st leaves empty, in page
+// the reached pages that the editor asks for and st leaves empty, in page
 // order. When st is invalid it returns the error ValidateStation returns.
 func (c *Config) stationFields(st Station) ([]stationField, []string, error) {
 	if err := c.checkPages(); err != nil {

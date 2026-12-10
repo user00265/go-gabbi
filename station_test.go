@@ -585,7 +585,7 @@ func TestValidateStationIOTA(t *testing.T) {
 
 // TestUnselectedStationFields: the fields flagged flags="4" (US_STATE
 // config.xml:7451, CA_PROVINCE 713, JA_PREFECTURE 3135, FI_KUNTA 809) are the
-// ones the editor insists on at apps/tqslwiz.cpp:1199-1204. TrustedQSL's
+// ones the editor asks for at apps/tqslwiz.cpp:1199-1206. TrustedQSL's
 // library accepts a station without them, so ValidateStation does too.
 func TestUnselectedStationFields(t *testing.T) {
 	for _, name := range testConfigs {

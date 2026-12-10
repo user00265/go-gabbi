@@ -9,7 +9,7 @@ in hex, a tab, and the oneline text, or `d2i failed` when OpenSSL cannot decode
 the name. Its first line names the OpenSSL version.
 
 `TestOnelineNameMatchesOpenSSL` (`sign_test.go`) feeds each DER to
-`onelineName` and compares. The few rows where `onelineName` differs on purpose
+`onelineName` and compares. The rows where `onelineName` differs from OpenSSL
 are listed by label in `onelineDifferences`.
 
 Regenerate with the command in the comment at the top of `oneline.c`. It runs

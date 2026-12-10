@@ -141,7 +141,8 @@
 //   - [Sign] checks every credential before it reads a QSO. It does not check
 //     up front that some unexpired, unsuperseded certificate fits the
 //     station's callsign and DXCC entity, as the TrustedQSL application does
-//     before it reads the log. Each QSO fails with [ErrCertMismatch] instead.
+//     from the command line before it reads the log. Each QSO fails with
+//     [ErrCertMismatch] instead.
 //   - Input sizes are bounded. A configuration or .tq6 file over 4 MiB or
 //     nested over 32 levels is refused ([ParseConfig], [ParseTQ6]). So is an
 //     upload or certificate status reply over 1 MiB, where TrustedQSL sets no

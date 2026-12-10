@@ -158,8 +158,10 @@ type entity struct {
 //     pass them to ParseConfig.
 //  4. Keep the previous config until the new one parses without error.
 //  5. Always verify TLS. The file carries no signature, so HTTPS is its only
-//     protection. TrustedQSL turns verification off and retries when it
-//     fails; do not copy that.
+//     protection. When a download fails verification, TrustedQSL clears a
+//     process-wide flag (apps/tqsl.cpp:3797-3800) that its later uploads,
+//     status lookups, clock checks and version checks read; do not copy that.
+//     See the service package documentation.
 //  6. If ParseConfig returns [ErrConfigOutdated] (the config is older than
 //     the minimum supported version, 11.34), download it again. If LoTW
 //     itself is serving an older file, report that and do not sign.

@@ -49,7 +49,8 @@ const requestIdentMax = 199
 // passed since expiry.
 const DefaultRenewalWindow = 180
 
-// RenewalWarning is TrustedQSL's warning about submitting a renewal.
+// RenewalWarning is the sentence from TrustedQSL's help page on renewing a
+// certificate (apps/help/tqslapp/renewing.htm:16).
 const RenewalWarning = "Note that if you renew Callsign Certificate before it expires, " +
 	"requesting the renewal immediately invalidates the existing Callsign Certificate."
 
