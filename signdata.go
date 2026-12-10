@@ -63,7 +63,7 @@ func SignData(cfg *Config, st Station, q QSO) (string, error) {
 	var b strings.Builder
 	for _, f := range ss.Station {
 		// location.cpp:859-886: trim, then skip or fail when empty.
-		v := trimC(values[f.Name])
+		v := strings.Trim(values[f.Name], cSpaces)
 		if v == "" {
 			if f.Required {
 				return "", stationErr(f.Name, "%s field required by %s V%s signature specification not found",
@@ -88,7 +88,7 @@ func SignData(cfg *Config, st Station, q QSO) (string, error) {
 			}
 			continue
 		}
-		b.WriteString(trimC(v))
+		b.WriteString(strings.Trim(v, cSpaces))
 	}
 	// string_toupper (location.cpp:403-406, 3829). Matches glibc in the C
 	// locale; non-ASCII bytes cannot reach here from a valid station.
@@ -173,7 +173,7 @@ func QSODetails(cfg *Config, q QSO) string {
 	var b strings.Builder
 	for _, f := range cfg.Sigspec().Contact {
 		if v, _ := contactValue(f.Name, q); v != "" {
-			b.WriteString(trimC(v))
+			b.WriteString(strings.Trim(v, cSpaces))
 		}
 	}
 	return b.String()
@@ -200,7 +200,7 @@ func StationDetails(cfg *Config, st Station) (string, error) {
 	}
 	var parts []string
 	for _, f := range cfg.Sigspec().Station {
-		if v := trimC(values[f.Name]); v != "" {
+		if v := strings.Trim(values[f.Name], cSpaces); v != "" {
 			parts = append(parts, f.Name+": "+v)
 		}
 	}

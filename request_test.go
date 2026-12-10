@@ -15,8 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -158,9 +160,17 @@ func TestBuildRequestTrustedQSLGolden(t *testing.T) {
 	for _, name := range caseNames(t, "tq5") {
 		cases[name] = true
 	}
-	for name := range tq5Differences {
-		if !cases[name] {
-			t.Errorf("tq5Differences[%q] is not a case in testdata/tq5/cases", name)
+	for _, m := range []struct {
+		name string
+		keys []string
+	}{
+		{"tq5KnownGaps", slices.Collect(maps.Keys(tq5KnownGaps))},
+		{"tq5Differences", slices.Collect(maps.Keys(tq5Differences))},
+	} {
+		for _, k := range m.keys {
+			if !cases[k] {
+				t.Errorf("%s[%q] is not a case in testdata/tq5/cases", m.name, k)
+			}
 		}
 	}
 	for _, version := range fixtureVersions() {

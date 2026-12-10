@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"go/ast"
 	"go/format"
 	"go/parser"
@@ -21,7 +22,7 @@ import (
 // TestReadmeSketchSyntax extracts the actual README example; the Go compiler
 // independently checks the mirrored external-package example below.
 func TestReadmeSketchSyntax(t *testing.T) {
-	if err := readmeSketch(context.Background(), io.Discard, nil, nil, nil); err == nil {
+	if err := readmeSketch(context.Background(), io.Discard, nil, nil, nil, nil); err == nil {
 		t.Fatal("README sketch accepted an empty configuration")
 	}
 	data, err := os.ReadFile("README.md")
@@ -72,7 +73,8 @@ func TestReadmeSketchSyntax(t *testing.T) {
 	}
 }
 
-func readmeSketch(ctx context.Context, out io.Writer, storedConfig, p12Bytes []byte, store gabbi.DupeStore) error {
+func readmeSketch(ctx context.Context, out io.Writer, db *sql.DB, newStore func(*sql.Tx) gabbi.DupeStore,
+	storedConfig, p12Bytes []byte) error {
 	cfg, err := gabbi.ParseConfig(bytes.NewReader(storedConfig))
 	if err != nil {
 		return err
@@ -92,12 +94,21 @@ func readmeSketch(ctx context.Context, out io.Writer, storedConfig, p12Bytes []b
 	qsos := []gabbi.QSO{{Call: "W1AW", Band: "20M", Mode: "SSB", Freq: "14.250",
 		Time: time.Date(2026, 11, 1, 15, 30, 0, 0, time.UTC)}}
 
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no effect after Commit
+	store := newStore(tx)
+
 	zw := gzip.NewWriter(out)
 	report, err := gabbi.Sign(ctx, zw, cfg, creds, st, slices.Values(qsos),
 		gabbi.SignOptions{Action: gabbi.Compliant, Dupes: store})
 	if err == nil {
 		err = zw.Close()
 	}
-	_ = report.Commit
-	return err
+	if err != nil || !report.Commit {
+		return err
+	}
+	return tx.Commit()
 }

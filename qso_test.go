@@ -602,11 +602,11 @@ func TestNormalizeQSOTrim(t *testing.T) {
 	q.Call = "\u00a0W1AW"
 	_, err = cfg.NormalizeQSO(q, NormalizeOptions{})
 	wantQSOError(t, err, "CALL", "Invalid amateur CALL (\u00a0W1AW)")
-	if trimC("\u00a0x\u00a0") != "\u00a0x\u00a0" {
-		t.Errorf("trimC trimmed U+00A0")
+	if strings.Trim("\u00a0x\u00a0", cSpaces) != "\u00a0x\u00a0" {
+		t.Errorf("cSpaces trimmed U+00A0")
 	}
-	if trimC(" \t\n\v\f\rx \t\n\v\f\r") != "x" {
-		t.Errorf("trimC did not trim C spaces")
+	if strings.Trim(" \t\n\v\f\rx \t\n\v\f\r", cSpaces) != "x" {
+		t.Errorf("cSpaces did not trim C spaces")
 	}
 }
 

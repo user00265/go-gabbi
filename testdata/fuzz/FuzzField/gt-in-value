@@ -1,0 +1,4 @@
+go test fuzz v1
+string("NOTES")
+byte('\x00')
+string("a>b<c")

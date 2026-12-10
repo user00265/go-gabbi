@@ -123,13 +123,13 @@ func (c *Config) NormalizeQSO(q QSO, opt NormalizeOptions) (QSO, error) {
 	// Trim (tqslconvert.cpp:960-969) and uppercase (tqslconvert.cpp:978,
 	// 986, 989, 1003, 1010, 1401-1404).
 	n := QSO{
-		Call:     asciiUpper(trimC(q.Call)),
-		Band:     asciiUpper(trimC(q.Band)),
-		BandRX:   asciiUpper(trimC(q.BandRX)),
-		Mode:     asciiUpper(trimC(q.Mode)),
-		Submode:  asciiUpper(trimC(q.Submode)),
-		PropMode: asciiUpper(trimC(q.PropMode)),
-		SatName:  asciiUpper(trimC(q.SatName)),
+		Call:     asciiUpper(strings.Trim(q.Call, cSpaces)),
+		Band:     asciiUpper(strings.Trim(q.Band, cSpaces)),
+		BandRX:   asciiUpper(strings.Trim(q.BandRX, cSpaces)),
+		Mode:     asciiUpper(strings.Trim(q.Mode, cSpaces)),
+		Submode:  asciiUpper(strings.Trim(q.Submode, cSpaces)),
+		PropMode: asciiUpper(strings.Trim(q.PropMode, cSpaces)),
+		SatName:  asciiUpper(strings.Trim(q.SatName, cSpaces)),
 	}
 	var err error
 	if n.Freq, err = normalizeFreq("FREQ", q.Freq); err != nil {
@@ -215,13 +215,13 @@ func precheckQSO(q QSO) error {
 	}
 	// FREQ counts as a band (tqslconvert.cpp:982,992), even one that reads
 	// as 0.
-	if trimC(q.Call) == "" {
+	if strings.Trim(q.Call, cSpaces) == "" {
 		return qsoErr("CALL", "Invalid contact - QSO does not specify a Callsign")
 	}
-	if trimC(q.Band) == "" && trimC(q.Freq) == "" {
+	if strings.Trim(q.Band, cSpaces) == "" && strings.Trim(q.Freq, cSpaces) == "" {
 		return qsoErr("BAND", "Invalid contact - QSO does not specify a band or frequency")
 	}
-	if trimC(q.Mode) == "" {
+	if strings.Trim(q.Mode, cSpaces) == "" {
 		return qsoErr("MODE", "Invalid contact - QSO does not specify a mode")
 	}
 	if q.Time.IsZero() {
@@ -285,10 +285,8 @@ func qsoErr(field, detail string) error {
 	return &QSOError{Index: -1, Field: field, Err: ErrInvalidQSO, Detail: detail}
 }
 
-// trimC trims C-locale isspace characters, " \t\n\v\f\r", and nothing else.
-func trimC(s string) string {
-	return strings.Trim(s, " \t\n\v\f\r")
-}
+// cSpaces holds the C-locale isspace characters, " \t\n\v\f\r", and nothing else.
+const cSpaces = " \t\n\v\f\r"
 
 // normalizeFreq normalizes the FREQ or FREQ_RX value raw, whose length
 // precheckQSO has already checked: it trims it and applies fix_freq. A result
@@ -296,12 +294,12 @@ func trimC(s string) string {
 // 998-999). Any other result must be an ADIF Number. An empty value stays
 // empty.
 func normalizeFreq(field, raw string) (string, error) {
-	s := fixFreq(trimC(raw))
+	s := fixFreq(strings.Trim(raw, cSpaces))
 	if atof(s) == 0 {
 		return "", nil
 	}
 	if !isADIFNumber(s) {
-		return "", qsoErr(field, "Invalid "+field+" ("+trimC(raw)+"): not an ADIF Number")
+		return "", qsoErr(field, "Invalid "+field+" ("+strings.Trim(raw, cSpaces)+"): not an ADIF Number")
 	}
 	return s, nil
 }

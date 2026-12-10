@@ -1,0 +1,37 @@
+# Offline interop checks between go-gabbi and TrustedQSL, run on demand and
+# weekly. For each TrustedQSL version it builds a container image with podman,
+# then signs and verifies with disposable keys in a container without network.
+# Building the image downloads the Debian base image from docker.io, Debian
+# packages from snapshot.debian.org and, for 2.8.8, the TrustedQSL source
+# archive from www.arrl.org, checked against a SHA-256 in
+# testdata/tqsl/Containerfile.2.8.8. This workflow is not part of ci.yml,
+# release.yml does not call it, and it is not a required check.
+name: Interop
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  interop:
+    name: TrustedQSL ${{ matrix.tqsl }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tqsl: ["2.8.7", "2.8.8"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      # The script is what `just interop VERSION` runs, so just is not installed.
+      - run: sh testdata/tq8/verify-interop.sh ${{ matrix.tqsl }}

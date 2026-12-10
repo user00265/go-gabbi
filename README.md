@@ -56,9 +56,10 @@ storing it is your application's job:
 
 ## Usage
 
-A short sketch; the caller owns the duplicate-store transaction. The runnable
-examples in the package documentation (`ExampleSign_all` and others) show more. The
-API is still settling:
+A short sketch; the caller owns the duplicate-store transaction. Here `db` is
+a `*sql.DB` and `newStore` returns your `gabbi.DupeStore` for a `*sql.Tx`. The
+runnable examples in the package documentation (`ExampleSign_all` and others)
+show more. The API is still settling:
 
 ```go
 cfg, err := gabbi.ParseConfig(bytes.NewReader(storedConfig))
@@ -80,15 +81,23 @@ st := gabbi.Station{
 qsos := []gabbi.QSO{{Call: "W1AW", Band: "20M", Mode: "SSB", Freq: "14.250",
 	Time: time.Date(2026, 11, 1, 15, 30, 0, 0, time.UTC)}}
 
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+	return err
+}
+defer tx.Rollback() // no effect after Commit
+store := newStore(tx) // a DupeStore whose Get, Put and Delete run on tx
+
 zw := gzip.NewWriter(out) // a .tq8 is the GAbbI text, gzipped
 report, err := gabbi.Sign(ctx, zw, cfg, creds, st, slices.Values(qsos),
 	gabbi.SignOptions{Action: gabbi.Compliant, Dupes: store})
 if err == nil {
 	err = zw.Close()
 }
-// Commit the store's transaction only if report.Commit is true.
-_ = report.Commit
-return err
+if err != nil || !report.Commit {
+	return err // the deferred Rollback undoes the store's changes
+}
+return tx.Commit()
 ```
 
 Check every error in real code. Errors wrap sentinels such as

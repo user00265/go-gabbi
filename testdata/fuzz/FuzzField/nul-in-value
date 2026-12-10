@@ -1,0 +1,4 @@
+go test fuzz v1
+string("CALL")
+byte('\x00')
+string("W1AW\x00X")

@@ -1,0 +1,13 @@
+go test fuzz v1
+string("W1AW")
+string("20M")
+string("")
+string("CW")
+string("")
+string("14.074.5")
+string("")
+string("")
+string("")
+int64(1793547000)
+bool(false)
+bool(false)

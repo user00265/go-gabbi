@@ -456,7 +456,7 @@ func (c *Config) resolveStationField(f locField, raw string, values map[string]s
 	}
 	// Text fields are trimmed, and uppercased when flagged
 	// (location.cpp:3485-3489).
-	v := trimC(raw)
+	v := strings.Trim(raw, cSpaces)
 	if f.flags&flagUpper != 0 {
 		v = asciiUpper(v)
 	}
@@ -480,7 +480,7 @@ func gridSquareValue(raw string, maxLen int) (string, error) {
 	}
 	stored := make([]string, len(tokens))
 	for i, tok := range tokens {
-		tok = trimC(tok)
+		tok = strings.Trim(tok, cSpaces)
 		g, msg := verifyGrid(tok, len(tokens) == 1)
 		if msg != "" {
 			return "", stationErr("GRIDSQUARE", "%s: %s", tok, msg)
@@ -503,7 +503,7 @@ func gridSquareValue(raw string, maxLen int) (string, error) {
 // function rejects a longer token with the format message. The checks are on
 // bytes, so a non-ASCII byte is never a letter or digit.
 func verifyGrid(grid string, twelve bool) (g, msg string) {
-	g = trimC(asciiUpper(grid))
+	g = strings.Trim(asciiUpper(grid), cSpaces)
 	limit := 6
 	if twelve {
 		limit = 12

@@ -159,9 +159,10 @@ type Report struct {
 // 1024 bits that matches the certificate. The first failure stops the run
 // with nothing written and Commit false; it wraps [ErrNoCertificate],
 // [ErrNoKey], [ErrUnsupportedKey] or [ErrCertMismatch]. An empty creds gives
-// ErrNoCertificate. opt.Ident is checked as [Writer] checks it, and a
-// non-zero opt.From or opt.To that is not a real date gives an error
-// wrapping [ErrInvalidDate], both also with nothing written.
+// ErrNoCertificate. opt.Ident is checked as [Writer] checks it, with AllowDupes
+// set to opt.Restart as the record will be written. A non-zero opt.From or
+// opt.To that is not a real date gives an error wrapping [ErrInvalidDate].
+// Both leave nothing written.
 //
 // Then, for each QSO, in order:
 //
@@ -303,7 +304,9 @@ func Sign(ctx context.Context, w io.Writer, cfg *Config, creds []Credential, st 
 			return rep, fmt.Errorf("gabbi: credential %d: %w", i, err)
 		}
 	}
-	if err := checkIdent(opt.Ident); err != nil {
+	id := opt.Ident
+	id.AllowDupes = opt.Restart
+	if err := checkIdentRecord(id, cfg); err != nil {
 		return rep, err
 	}
 	for _, f := range [...]struct {
@@ -321,8 +324,6 @@ func Sign(ctx context.Context, w io.Writer, cfg *Config, creds []Credential, st 
 	if now.IsZero() {
 		now = time.Now()
 	}
-	id := opt.Ident
-	id.AllowDupes = opt.Restart
 	s := &signer{
 		ctx:    ctx,
 		cfg:    cfg,

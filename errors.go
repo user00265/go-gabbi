@@ -55,7 +55,8 @@ var (
 	ErrInvalidRequest = errors.New("gabbi: invalid certificate request")
 
 	// ErrInvalidIdent means Ident.Program or Ident.Version holds a byte
-	// outside printable ASCII (0x20 to 0x7E), or '<' or '>'.
+	// outside printable ASCII (0x20 to 0x7E), or '<' or '>'. It also means
+	// the .tq8 ident record would be longer than 511 bytes.
 	ErrInvalidIdent = errors.New("gabbi: invalid ident")
 
 	// ErrConfig means the TrustedQSL configuration could not be parsed or

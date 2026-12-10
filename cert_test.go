@@ -924,6 +924,8 @@ func TestNewTestCredential(t *testing.T) {
 	}
 }
 
+// FuzzLoadPKCS12 has no files under testdata/fuzz: a corpus file would be a
+// committed private key, so f.Add builds its seeds with throwaway keys.
 func FuzzLoadPKCS12(f *testing.F) {
 	p := newTestPKI(f)
 	cas := []*x509.Certificate{p.Inter, p.Root}

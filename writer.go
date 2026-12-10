@@ -33,6 +33,11 @@ const (
 // or '>', so they cannot break the record. Otherwise [Sign], the first
 // [Writer.WriteQSO] and [BuildRequest] return an error wrapping
 // [ErrInvalidIdent].
+//
+// The .tq8 ident record, "<TQSL_IDENT:N>text\n", may be at most 511 bytes,
+// what TrustedQSL's 512-byte buffer holds with its terminating NUL
+// (tqslconvert.cpp:902, 916-917). [Sign] and the first [Writer.WriteQSO]
+// reject a longer one with [ErrInvalidIdent] where TrustedQSL cuts it.
 type Ident struct {
 	// Program is the program name, such as "MyLogger". Empty means
 	// "go-gabbi".
@@ -112,31 +117,55 @@ func checkIdent(id Ident) error {
 	return nil
 }
 
-// identRecordMax is static char ident[512] in get_ident_rec
-// (tqslconvert.cpp:902, 916-917): the whole record holds at most 511 bytes.
+// identRecordMax is what static char ident[512] in get_ident_rec holds
+// (tqslconvert.cpp:902, 916-917): 511 bytes of record and the terminating NUL.
 const identRecordMax = 511
 
-// identRecord returns the TQSL_IDENT record for id and the configuration
-// version: get_ident_rec (tqslconvert.cpp:896-920) up to AllowDupes. The
-// "Source: ... Writer: ..." tail TrustedQSL adds for ADIF and Cabrillo input
-// is left out, as there is no source log. Live LoTW upload accepts the
-// "go-gabbi" program prefix.
-//
-// The text is cut so the whole record, "<TQSL_IDENT:N>text\n", fits in
-// 511 bytes, which leaves 494 bytes of text. TrustedQSL cuts the text at
-// 511 bytes (char temp[512], tqslconvert.cpp:901, 914) and then the record
-// at 511 (916-917). With 495 bytes of text the record loses only its
-// newline. From 496 bytes it also loses text, so its length prefix
-// overruns the value. Those malformed records are deliberately not
-// reproduced.
-func identRecord(id Ident, cfg *Config) string {
+// identRecordLen returns the length of the record "<TQSL_IDENT:N>text\n"
+// for a text of n bytes.
+func identRecordLen(n int) int {
+	return len("<TQSL_IDENT:") + len(strconv.Itoa(n)) + len(">") + n + len("\n")
+}
+
+// identValue returns the value of the TQSL_IDENT record for id and the
+// configuration version, as get_ident_rec builds it (tqslconvert.cpp:896-917)
+// up to AllowDupes. The "Source: ... Writer: ..." tail TrustedQSL adds for
+// ADIF and Cabrillo input is left out, as there is no source log.
+func identValue(id Ident, cfg *Config) string {
 	prog, ver := resolveIdent(id)
 	major, minor := cfg.Version()
-	text := fmt.Sprintf("%s V%s Lib: V%s Config: V%d.%d AllowDupes: %t", prog, ver, tqslLibVersion, major, minor, id.AllowDupes)
-	// Overhead is "<TQSL_IDENT:" + digits + ">" + "\n".
-	for len("<TQSL_IDENT:")+len(strconv.Itoa(len(text)))+len(">")+len(text)+len("\n") > identRecordMax {
-		text = text[:len(text)-1]
+	return fmt.Sprintf("%s V%s Lib: V%s Config: V%d.%d AllowDupes: %t", prog, ver, tqslLibVersion, major, minor, id.AllowDupes)
+}
+
+// checkIdentRecord runs checkIdent and then returns an error wrapping
+// ErrInvalidIdent when the .tq8 ident record for id would exceed
+// identRecordMax bytes. Sign and the Writer call it before they write the
+// record, so identRecord never has anything to cut.
+func checkIdentRecord(id Ident, cfg *Config) error {
+	if err := checkIdent(id); err != nil {
+		return err
 	}
+	n := len(identValue(id, cfg))
+	if identRecordLen(n) <= identRecordMax {
+		return nil
+	}
+	largest := n
+	for identRecordLen(largest) > identRecordMax {
+		largest--
+	}
+	return fmt.Errorf("%w: ident text is %d bytes, at most %d fit in a %d-byte record",
+		ErrInvalidIdent, n, largest, identRecordMax)
+}
+
+// identRecord returns the TQSL_IDENT record for id and the configuration
+// version. Live LoTW upload accepts the "go-gabbi" program prefix. The ident
+// must have passed checkIdentRecord.
+//
+// TrustedQSL builds the text in char temp[512] and the record in
+// static char ident[512] with snprintf (tqslconvert.cpp:901-902, 914-917),
+// so it cuts a longer one. go-gabbi rejects it instead.
+func identRecord(id Ident, cfg *Config) string {
+	text := identValue(id, cfg)
 	return "<TQSL_IDENT:" + strconv.Itoa(len(text)) + ">" + text + "\n"
 }
 
@@ -248,14 +277,14 @@ func NewWriter(w io.Writer, cfg *Config, id Ident, opt NormalizeOptions) *Writer
 // that point leaves its tCERT and tSTATION in the file. The Sign function
 // reproduces that; WriteQSO does not.
 func (wr *Writer) WriteQSO(c Credential, st Station, q QSO) error {
-	p, err := wr.prepare(c, st, q)
+	p, err := wr.prepareQSO(c, st, q, nil)
 	if err != nil {
 		return err
 	}
 	return wr.commit(p, true)
 }
 
-// pending is one prepared QSO. prepare builds it and commit writes it. The
+// pending is one prepared QSO. prepareQSO builds it and commit writes it. The
 // exported-style fields are what the signing driver needs for its
 // duplicate store between the two.
 //
@@ -267,7 +296,7 @@ type pending struct {
 	// QSO is the normalized QSO.
 	QSO QSO
 	// SignData is the signed text, as in the SIGNDATA field. It is empty
-	// when prepare failed after the preamble.
+	// when prepareQSO failed after the preamble.
 	SignData string
 	// Cert is the certificate that signed; with QSO and SignData it gives
 	// DupeKey and LegacyDupeKey.
@@ -275,7 +304,7 @@ type pending struct {
 	// StationDetails is StationDetails of the station.
 	StationDetails string
 
-	valid    bool   // built by prepare past the certificate checks
+	valid    bool   // built by prepareQSO past the certificate checks
 	gen      uint64 // Writer.gen when prepared
 	preamble []byte // ident, tCERT and tSTATION records, each with "\n"
 	contact  []byte // tCONTACT record with "\n"; nil if signing failed
@@ -291,21 +320,17 @@ type pending struct {
 	stationOwed  bool           // the tSTATION after a new tCERT was deferred
 }
 
-// prepare runs every check of WriteQSO, signs q and builds the records,
+// prepareQSO runs every check of WriteQSO, signs q and builds the records,
 // without writing anything. The only Writer state it changes is the
-// first-record slot (takeFirstRecord).
+// first-record slot (takeFirstRecord). Sign passes its normalized QSO as q and
+// the raw input as original. A direct WriteQSO call passes a nil original, and
+// q is normalized here.
 //
 // When normalization or the station or certificate checks fail, it returns
 // a zero pending and the error. When those pass but building the sign data
 // or signing fails, it returns the error together with a pending whose
 // preamble is valid and whose contact is nil, so the caller can still
 // commit the preamble as TrustedQSL would have written it.
-func (wr *Writer) prepare(c Credential, st Station, q QSO) (pending, error) {
-	return wr.prepareQSO(c, st, q, nil)
-}
-
-// prepareQSO receives the original input from Sign after its first
-// normalization. Direct WriteQSO callers pass nil and normalize here.
 func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pending, error) {
 	if wr == nil {
 		return pending{}, fmt.Errorf("%w: nil Writer", ErrConfig)
@@ -323,7 +348,7 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 		return pending{}, err
 	}
 	if !wr.started {
-		if err := checkIdent(wr.id); err != nil {
+		if err := checkIdentRecord(wr.id, wr.cfg); err != nil {
 			return pending{}, err
 		}
 	}
@@ -384,7 +409,7 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 	// 1562-1576, 1813-1816). Submode stays on its converter record.
 	var submode string
 	if original != nil {
-		submode = asciiUpper(trimC(original.Submode))
+		submode = asciiUpper(strings.Trim(original.Submode, cSpaces))
 	}
 	remap := func() error {
 		if original == nil {
@@ -485,7 +510,7 @@ func checkCert(cert *Certificate, st Station, q QSO) error {
 // tCONTACT, in one Write, then applies the preamble's state changes. With
 // withContact false only the preamble is written, and no Write is made when
 // it is empty. State changes only after a successful write. p must come
-// from prepare with no commit in between, and withContact needs a p
+// from prepareQSO with no commit in between, and withContact needs a p
 // prepared without error.
 func (wr *Writer) commit(p pending, withContact bool) error {
 	if wr == nil {

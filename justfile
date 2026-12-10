@@ -6,9 +6,10 @@ export CGO_ENABLED := "0"
 default:
     @just --list
 
-# Run golangci-lint (v2 config in .golangci.yml).
+# Run golangci-lint (v2 config in .golangci.yml) and staticcheck, as CI does.
 lint:
     golangci-lint run
+    staticcheck ./...
 
 # Run the tests.
 test:

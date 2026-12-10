@@ -251,7 +251,7 @@ func isNilRequestValue(v any) bool {
 }
 
 func requestTrim(s string) string {
-	s = trimC(s)
+	s = strings.Trim(s, cSpaces)
 	var b strings.Builder
 	space := false
 	for i := 0; i < len(s); i++ {

@@ -364,37 +364,113 @@ func TestWriterIdent(t *testing.T) {
 	}
 }
 
-func TestWriterIdentTruncated(t *testing.T) {
+// TestIdentRecordLimitAllowDupes pins the limit for each value of the word
+// that ends the ident text, "AllowDupes: true" or "AllowDupes: false", which
+// differ by one byte. Sign writes the word from SignOptions.Restart and
+// ignores Ident.AllowDupes, so the text it checks must be the text it writes.
+// A Writer used directly writes Ident.AllowDupes. For each row Program is
+// sized so the written text is exactly 494 bytes (a 511-byte record), which
+// must pass, and then one byte longer, which must fail with nothing written.
+func TestIdentRecordLimitAllowDupes(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
-	// static char ident[512] holds the whole record "<TQSL_IDENT:%d>%s\n"
-	// (tqslconvert.cpp:902, 916-917), so it may be at most 511 bytes. The
-	// record must also stay well formed: the length prefix matches the
-	// value and the newline is kept. With a 3-digit length that leaves 494
-	// bytes of text.
+	cred := newTestCredential(t)
+	const maxText = 494
+	run := func(viaSign, identDupes, restart bool, program string) (string, error) {
+		id := Ident{Program: program, AllowDupes: identDupes}
+		var out bytes.Buffer
+		var err error
+		if viaSign {
+			_, err = Sign(context.Background(), &out, cfg, []Credential{cred}, usStation(),
+				slices.Values([]QSO{writerQSO("W1AW", 1)}), SignOptions{Ident: id, Restart: restart})
+		} else {
+			err = NewWriter(&out, cfg, id, NormalizeOptions{}).WriteQSO(cred, usStation(), writerQSO("W1AW", 1))
+		}
+		return out.String(), err
+	}
+	for _, tt := range []struct {
+		name                    string
+		viaSign, identDupes, rs bool
+		written                 bool // the AllowDupes value in the written text
+	}{
+		{"Sign Ident false, Restart false", true, false, false, false},
+		{"Sign Ident true, Restart false", true, true, false, false},
+		{"Sign Ident false, Restart true", true, false, true, true},
+		{"Sign Ident true, Restart true", true, true, true, true},
+		{"Writer AllowDupes false", false, false, false, false},
+		{"Writer AllowDupes true", false, true, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tail := " V" + defaultModuleVersion() + " Lib: V" + tqslLibVersion + " Config: V11.35 AllowDupes: " +
+				strconv.FormatBool(tt.written)
+			program := strings.Repeat("P", maxText-len(tail))
+			got, err := run(tt.viaSign, tt.identDupes, tt.rs, program)
+			if err != nil {
+				t.Fatalf("%d-byte text: %v", maxText, err)
+			}
+			want := "<TQSL_IDENT:" + strconv.Itoa(maxText) + ">" + program + tail + "\n"
+			if len(want) != 511 || !strings.HasPrefix(got, want+"\n") {
+				t.Errorf("first record is not the 511-byte record %q", want[:30])
+			}
+			got, err = run(tt.viaSign, tt.identDupes, tt.rs, program+"P")
+			if !errors.Is(err, ErrInvalidIdent) || !strings.Contains(err.Error(), "495 bytes") ||
+				!strings.Contains(err.Error(), "at most 494") {
+				t.Errorf("%d-byte text: err = %v, want ErrInvalidIdent naming 495 and 494", maxText+1, err)
+			}
+			if got != "" {
+				t.Errorf("wrote %d bytes, want none", len(got))
+			}
+		})
+	}
+}
+
+// TestIdentRecordLimit pins the .tq8 ident length. go-gabbi accepts a record
+// "<TQSL_IDENT:N>text\n" of at most 511 bytes and rejects a longer one with
+// ErrInvalidIdent, before anything is written. TrustedQSL builds the text in
+// char temp[512] and the record in static char ident[512] with snprintf
+// (tqslconvert.cpp:901-902, 914-917), which cuts a longer record. With a
+// three-digit length the record is the text plus 17 bytes, so 495 bytes of
+// text make 512 and only the newline is cut, the prefix still matching; from
+// 496 bytes the text is cut too and the prefix overruns it. Neither output
+// is reproduced.
+func TestIdentRecordLimit(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	cred := newTestCredential(t)
 	tail := " V" + defaultModuleVersion() + " Lib: V" + tqslLibVersion + " Config: V11.35 AllowDupes: false"
-	for _, n := range []int{1, 400, 494 - len(tail), 495 - len(tail), 511 - len(tail), 600} {
-		full := strings.Repeat("P", n) + tail
-		got := identRecord(Ident{Program: strings.Repeat("P", n)}, cfg)
-		if len(got) > 511 {
-			t.Errorf("program %d bytes: record is %d bytes, want at most 511", n, len(got))
+	// 511 bytes less "<TQSL_IDENT:" (12), a 3-digit length, ">" and "\n" leaves 494.
+	const maxText = 494
+	fits := Ident{Program: strings.Repeat("P", maxText-len(tail))}
+	over := Ident{Program: strings.Repeat("P", maxText-len(tail)+1)}
+
+	var out bytes.Buffer
+	if _, err := Sign(context.Background(), &out, cfg, []Credential{cred}, usStation(),
+		slices.Values([]QSO{writerQSO("W1AW", 1)}), SignOptions{Ident: fits}); err != nil {
+		t.Fatalf("Sign with a %d-byte ident text: %v", maxText, err)
+	}
+	var buf bytes.Buffer
+	if err := NewWriter(&buf, cfg, fits, NormalizeOptions{}).WriteQSO(cred, usStation(), writerQSO("W1AW", 1)); err != nil {
+		t.Fatalf("WriteQSO with a %d-byte ident text: %v", maxText, err)
+	}
+	want := "<TQSL_IDENT:" + strconv.Itoa(maxText) + ">" + fits.Program + tail + "\n\n"
+	for name, got := range map[string]string{"Sign": out.String(), "Writer": buf.String()} {
+		if !strings.HasPrefix(got, want) {
+			t.Errorf("%s: output starts\n%q\nwant\n%q", name, got[:min(len(got), len(want))], want)
 		}
-		head, text, ok := strings.Cut(got, ">")
-		if !ok || !strings.HasPrefix(head, "<TQSL_IDENT:") || !strings.HasSuffix(text, "\n") {
-			t.Fatalf("program %d bytes: malformed record %q", n, got[:min(len(got), 40)])
+	}
+
+	out.Reset()
+	buf.Reset()
+	_, signErr := Sign(context.Background(), &out, cfg, []Credential{cred}, usStation(),
+		slices.Values([]QSO{writerQSO("W1AW", 1)}), SignOptions{Ident: over})
+	writeErr := NewWriter(&buf, cfg, over, NormalizeOptions{}).WriteQSO(cred, usStation(), writerQSO("W1AW", 1))
+	for name, err := range map[string]error{"Sign": signErr, "WriteQSO": writeErr} {
+		if !errors.Is(err, ErrInvalidIdent) {
+			t.Errorf("%s with a %d-byte ident text: err = %v, want ErrInvalidIdent", name, maxText+1, err)
+		} else if !strings.Contains(err.Error(), "495 bytes") || !strings.Contains(err.Error(), "at most 494") {
+			t.Errorf("%s: err = %q does not give the text length and the limit", name, err)
 		}
-		text = strings.TrimSuffix(text, "\n")
-		if l, err := strconv.Atoi(strings.TrimPrefix(head, "<TQSL_IDENT:")); err != nil || l != len(text) {
-			t.Errorf("program %d bytes: length prefix %q, value is %d bytes", n, head, len(text))
-		}
-		if !strings.HasPrefix(full, text) {
-			t.Errorf("program %d bytes: text is not a prefix of the full ident", n)
-		}
-		if len(full) <= 494 && text != full {
-			t.Errorf("program %d bytes: %d-byte text was cut", n, len(full))
-		}
-		if len(full) > 494 && len(text) != 494 {
-			t.Errorf("program %d bytes: text cut to %d bytes, want 494", n, len(text))
-		}
+	}
+	if out.Len() != 0 || buf.Len() != 0 {
+		t.Errorf("wrote %d bytes from Sign and %d from Writer, want none", out.Len(), buf.Len())
 	}
 }
 
@@ -982,7 +1058,7 @@ func TestWriterPendingFields(t *testing.T) {
 	wr := NewWriter(&buf, cfg, Ident{}, NormalizeOptions{})
 	cred := newTestCredential(t)
 	raw := writerQSO("w1aw", 1)
-	p, err := wr.prepare(cred, usStation(), raw)
+	p, err := wr.prepareQSO(cred, usStation(), raw, nil)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -1003,11 +1079,11 @@ func TestWriterPendingFields(t *testing.T) {
 		t.Fatalf("commit: %v", err)
 	}
 	// A pending from before the last commit is stale.
-	p2, err := wr.prepare(cred, usStation(), raw)
+	p2, err := wr.prepareQSO(cred, usStation(), raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p3, err := wr.prepare(cred, usStation(), raw)
+	p3, err := wr.prepareQSO(cred, usStation(), raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1036,14 +1112,14 @@ func TestWriterDuplicateKeepsPreamble(t *testing.T) {
 	credA := newTestCredential(t)
 	credB := newTestCredentialWith(t, defaultTestCertFields())
 
-	p1, err := wr.prepare(credA, usStation(), writerQSO("W1AW", 1))
+	p1, err := wr.prepareQSO(credA, usStation(), writerQSO("W1AW", 1), nil)
 	if err != nil {
 		t.Fatalf("prepare QSO1: %v", err)
 	}
 	if err := wr.commit(p1, false); err != nil { // rejected as a duplicate
 		t.Fatalf("commit QSO1: %v", err)
 	}
-	p2, err := wr.prepare(credB, usStation(), writerQSO("W1AW", 2))
+	p2, err := wr.prepareQSO(credB, usStation(), writerQSO("W1AW", 2), nil)
 	if err != nil {
 		t.Fatalf("prepare QSO2: %v", err)
 	}
@@ -1093,7 +1169,7 @@ func TestWriterSignFailureKeepsPreamble(t *testing.T) {
 	// (tqslconvert.cpp:1576, 1813-1816, 1820; apps/tqsl.cpp:2363-2373).
 	var buf bytes.Buffer
 	wr := newTestWriter(t, &buf)
-	p, err := wr.prepare(bad, usStation(), writerQSO("W1AW", 1))
+	p, err := wr.prepareQSO(bad, usStation(), writerQSO("W1AW", 1), nil)
 	if !errors.Is(err, errTestSigner) {
 		t.Fatalf("prepare err = %v, want the signer error", err)
 	}
@@ -1136,7 +1212,7 @@ func TestWriterPreambleOnlyEmpty(t *testing.T) {
 	wr := newTestWriter(t, fw)
 	cred := newTestCredential(t)
 	mustWrite(t, wr, cred, usStation(), writerQSO("W1AW", 1))
-	p, err := wr.prepare(cred, usStation(), writerQSO("W1AW", 2))
+	p, err := wr.prepareQSO(cred, usStation(), writerQSO("W1AW", 2), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1156,7 +1232,7 @@ func TestWriterNoPreambleOnEarlyError(t *testing.T) {
 	wr := newTestWriter(t, &buf)
 	st := usStation()
 	st.Call = "KF0XXX"
-	p, err := wr.prepare(newTestCredential(t), st, writerQSO("W1AW", 1))
+	p, err := wr.prepareQSO(newTestCredential(t), st, writerQSO("W1AW", 1), nil)
 	if !errors.Is(err, ErrCertMismatch) {
 		t.Fatalf("err = %v, want ErrCertMismatch", err)
 	}
@@ -1180,7 +1256,7 @@ func TestWriterNoPendingOnInvalidQSOOrStation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			wr := newTestWriter(t, &out)
-			p, err := wr.prepare(newTestCredential(t), tc.st, tc.qso)
+			p, err := wr.prepareQSO(newTestCredential(t), tc.st, tc.qso, nil)
 			if err == nil || p.valid || p.preamble != nil || p.contact != nil {
 				t.Fatalf("prepare = %+v, %v; want zero pending and error", p, err)
 			}

@@ -73,9 +73,23 @@ func fixtureErrorCodes(events []fixtureEvent) []int {
 // hold an error other than a duplicate is a policy question and belongs to
 // TestSignPolicyMatchesTrustedQSL.
 func TestSignTrustedQSLGolden(t *testing.T) {
+	cases := caseNames(t, "tq8")
+	for _, m := range []struct {
+		name string
+		keys []string
+	}{
+		{"tq8KnownGaps", slices.Collect(maps.Keys(tq8KnownGaps))},
+		{"tq8StoreDifferences", slices.Collect(maps.Keys(tq8StoreDifferences))},
+	} {
+		for _, k := range m.keys {
+			if !slices.Contains(cases, k) {
+				t.Errorf("%s[%q] is not a case in testdata/tq8/cases", m.name, k)
+			}
+		}
+	}
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {
-			for _, name := range caseNames(t, "tq8") {
+			for _, name := range cases {
 				t.Run(name, func(t *testing.T) {
 					c := loadTQ8Case(t, name)
 					var codes []int
@@ -109,33 +123,50 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 	}
 }
 
+// tq8PolicyCases are the cases TestSignPolicyMatchesTrustedQSL signs.
+var tq8PolicyCases = []string{
+	"first-freq", "first-baddate", "first-nocall", "junk", "daterange",
+	"daterange-filter", "restart", "dupe-same", "dupe-changed",
+}
+
 // TestSignPolicyMatchesTrustedQSL signs cases with invalid, out-of-range,
 // date-filtered and duplicate QSOs and compares every QSO's outcome, the
 // records and the store with what TrustedQSL did. tq8Exceptions lists the
-// only QSOs allowed to differ, and each of its entries must be applied.
+// only QSOs allowed to differ. Each entry must name a QSO of one of this
+// test's cases, and each case's subtest must apply its own entries, so a
+// run of one case does not depend on the others.
 func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
+	for k, e := range tq8Exceptions {
+		if !slices.Contains(tq8PolicyCases, k.Case) {
+			t.Errorf("tq8Exceptions entry %+v (%s) names a case this test does not run", k, e.Reason)
+			continue
+		}
+		most := 0
+		for _, run := range loadTQ8Case(t, k.Case).Runs {
+			most = max(most, len(readADIFQSOs(t, run.ADIF)))
+		}
+		if k.Index < 0 || k.Index >= most {
+			t.Errorf("tq8Exceptions entry %+v (%s): case %s has at most %d QSOs per run", k, e.Reason, k.Case, most)
+		}
+	}
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {
-			used := map[tq8Exception]bool{}
-			for _, name := range []string{
-				"first-freq", "first-baddate", "first-nocall", "junk", "daterange",
-				"daterange-filter", "restart", "dupe-same", "dupe-changed",
-			} {
+			for _, name := range tq8PolicyCases {
 				t.Run(name, func(t *testing.T) {
 					c := loadTQ8Case(t, name)
 					cs := newCaseSigner(t, version, c)
-					cs.used = used
+					cs.used = map[tq8Exception]bool{}
 					for n := 1; n <= len(c.Runs); n++ {
 						out, rep, err := cs.sign(t, n)
 						cs.checkRun(t, n, out, rep, err)
 						cs.checkStore(t, n)
 					}
+					for k, e := range tq8Exceptions {
+						if k.Case == name && !cs.used[k] {
+							t.Errorf("tq8Exceptions entry %+v (%s) matched no QSO of this case", k, e.Reason)
+						}
+					}
 				})
-			}
-			for k, e := range tq8Exceptions {
-				if !used[k] {
-					t.Errorf("tq8Exceptions entry %+v (%s) matched no QSO of the cases this test runs", k, e.Reason)
-				}
 			}
 		})
 	}
@@ -168,7 +199,7 @@ func TestSignDupeStoreAgainstTrustedQSL(t *testing.T) {
 			if withIOTA == "" || noIOTA == "" || withIOTA == noIOTA {
 				t.Fatalf("fixture details: with IOTA %q, without %q", withIOTA, noIOTA)
 			}
-			for _, tt := range []struct {
+			tests := []struct {
 				name string
 				// tqsl is TrustedQSL's outcomes per run; its .db holds
 				// tqslDB after every run.
@@ -220,7 +251,17 @@ func TestSignDupeStoreAgainstTrustedQSL(t *testing.T) {
 					gabbi:      [][]Outcome{{D}, {D}},
 					gabbiStore: map[string]string{key: withIOTA},
 				},
-			} {
+			}
+			rows := map[string]bool{}
+			for _, tt := range tests {
+				rows[tt.name] = true
+			}
+			for name := range tq8StoreDifferences {
+				if !rows[name] {
+					t.Errorf("tq8StoreDifferences[%q] has no row in this test", name)
+				}
+			}
+			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
 					if _, ok := tq8StoreDifferences[tt.name]; !ok {
 						t.Fatalf("%s is not in tq8StoreDifferences", tt.name)
