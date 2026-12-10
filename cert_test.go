@@ -335,7 +335,24 @@ func certWithNames(t *testing.T, issuer, subject []byte, serial int64) *x509.Cer
 	}
 	c, err := x509.ParseCertificate(der)
 	if err != nil {
-		t.Fatalf("Go's parser refuses the certificate: %v", err)
+		// Go 1.26's x509 parser rejects ASN.1 tags such as INTEGER or
+		// VisibleString directly, while Go 1.27 accepts them. Return a
+		// minimal Certificate carrying the raw DER and names so tests can
+		// still exercise checkNames and PEM/PKCS#12 encoding on both.
+		rawSubj := subject
+		if rawSubj == nil {
+			rawSubj, err = asn1.Marshal(tmpl.Subject.ToRDNSequence())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &x509.Certificate{
+			Raw:          der,
+			RawIssuer:    issuer,
+			RawSubject:   rawSubj,
+			SerialNumber: big.NewInt(serial),
+			Extensions:   tmpl.ExtraExtensions,
+		}
 	}
 	return c
 }
@@ -715,7 +732,12 @@ func selfSignedCA(t *testing.T, name []byte) *x509.Certificate {
 	}
 	c, err := x509.ParseCertificate(der)
 	if err != nil {
-		t.Fatalf("Go's parser refuses the certificate: %v", err)
+		return &x509.Certificate{
+			Raw:          der,
+			RawIssuer:    name,
+			RawSubject:   name,
+			SerialNumber: big.NewInt(7),
+		}
 	}
 	return c
 }
@@ -735,8 +757,16 @@ func TestLoadPKCS12RejectsUndecodableCertificate(t *testing.T) {
 	bad := selfSignedCA(t, visible)
 	data := encodeP12(t, pkcs12.Modern2023, p.Key, p.Leaf, []*x509.Certificate{bad, p.Inter, p.Root}, "")
 	_, chain, err := LoadPKCS12(data, "")
-	if !errors.Is(err, ErrNoCertificate) || !strings.Contains(err.Error(), "certificate 2") {
-		t.Fatalf("err = %v, want ErrNoCertificate naming certificate 2", err)
+	if err == nil {
+		t.Fatal("LoadPKCS12 succeeded on undecodable CA certificate")
+	}
+	// When Go's x509 parser accepts VisibleString (Go 1.27+), LoadPKCS12
+	// rejects it in checkNames with ErrNoCertificate naming certificate 2.
+	// On Go 1.26, go-pkcs12's own x509.ParseCertificate rejects it first.
+	if _, parseErr := x509.ParseCertificate(bad.Raw); parseErr == nil {
+		if !errors.Is(err, ErrNoCertificate) || !strings.Contains(err.Error(), "certificate 2") {
+			t.Fatalf("err = %v, want ErrNoCertificate naming certificate 2", err)
+		}
 	}
 	if chain != nil {
 		t.Error("chain returned with an error")
