@@ -355,6 +355,9 @@ func TestParseTQ6ReadError(t *testing.T) {
 	}
 }
 
+// pemRows is the number of texts in testdata/pem/openssl.txt.
+const pemRows = 88
+
 // pemDifferences holds the rows of testdata/pem/openssl.txt where
 // firstPEMCert differs from PEM_read_bio_X509, by label, with firstPEMCert's
 // result.
@@ -366,12 +369,43 @@ var pemDifferences = map[string]string{
 	// as on arm64, it does not. firstPEMCert keeps the byte, as an
 	// unsigned-char build does, and the base64 decode fails.
 	"byte 0xE9 at the end of a body line": "FAIL",
-	// get_header_and_data reads at most 254 bytes at a time (pem_lib.c,
-	// LINESIZE), so 254 spaces read alone count as a blank line, the
-	// following lines are data, and the short line then fails. pemHeader
-	// reads whole lines and finds no blank line, so firstPEMCert accepts the
-	// text where OpenSSL fails. It does not reproduce the 254-byte reads.
-	"254 spaces before the first body line, short line inside": "OK",
+	// OpenSSL returns the certificate and ignores bytes after it in the
+	// block. A line that happens to be base64, such as "junk", adds such
+	// bytes. firstPEMCert refuses them, as x509.ParseCertificate does
+	// ("trailing data").
+	"DER followed by three zero bytes":         "FAIL",
+	"DER followed by a second copy of the DER": "FAIL",
+	"DER followed by 48 bytes of 0xFF":         "FAIL",
+	"valid base64 line before END":             "FAIL",
+	// OpenSSL returns the certificate in the lines before a line that begins
+	// with '-' and accepts the rest (a '-' line in the middle of the data
+	// leaves a truncated DER, and that row fails in both). firstPEMCert hands
+	// pem.Decode the whole block, which fails on such a line, or cuts the
+	// block at a line that is a BEGIN line and then finds no END.
+	"line -junk before END":                                   "FAIL",
+	"BEGIN line before END":                                   "FAIL",
+	"line -junk, a base64 line, then END":                     "FAIL",
+	"END line with leading spaces followed by a second block": "FAIL",
+	// OpenSSL strips a UTF-8 byte order mark from the first piece it reads
+	// for a block, so it finds a BEGIN line behind one at the start of the
+	// text and right after the END line of the block before. firstPEMCert
+	// does not strip it and finds no BEGIN line.
+	"UTF-8 byte order mark before BEGIN at the start":      "FAIL",
+	"UTF-8 byte order mark before BEGIN after a key block": "FAIL",
+	// OpenSSL reads and skips a non-certificate block whose header has a
+	// line without ':'. pem.Decode reads header lines only while they hold
+	// ':', then takes the rest for base64 and fails.
+	"key with a Comment header, a line without a colon and a blank line first": "FAIL",
+	"key with a header of one line without a colon and a blank line first":     "FAIL",
+	"key with a line without a colon, a Comment line and a blank line first":   "FAIL",
+}
+
+// xmlCarries reports whether text is plain ASCII that XML character data
+// holds unchanged: no '<', '&' or CR, and no control byte but tab and newline.
+func xmlCarries(text []byte) bool {
+	return !slices.ContainsFunc(text, func(b byte) bool {
+		return b == '<' || b == '&' || b == '\r' || b >= 0x80 || b < ' ' && b != '\t' && b != '\n'
+	})
 }
 
 // TestFirstPEMCertMatchesOpenSSL compares firstPEMCert with the output of
@@ -413,7 +447,7 @@ func TestFirstPEMCertMatchesOpenSSL(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: firstPEMCert = %s (%v), OpenSSL %s (%s)", label, got, err, want, f[2])
 		}
-		if bytes.ContainsAny(text, "<&\r") || slices.ContainsFunc(text, func(b byte) bool { return b >= 0x80 }) {
+		if !xmlCarries(text) {
 			continue
 		}
 		_, err = ParseTQ6(bytes.NewReader(tq6Doc(certEl("usercert", string(text)), "")))
@@ -421,8 +455,8 @@ func TestFirstPEMCertMatchesOpenSSL(t *testing.T) {
 			t.Errorf("%s: ParseTQ6 error = %v, OpenSSL %s", label, err, want)
 		}
 	}
-	if n < 30 {
-		t.Fatalf("read %d texts, want at least 30", n)
+	if n != pemRows {
+		t.Fatalf("read %d texts, want %d; update pemRows after regenerating openssl.txt", n, pemRows)
 	}
 	for l := range pemDifferences {
 		if !seen[l] {
@@ -649,8 +683,18 @@ func TestExportPKCS12KeyTypes(t *testing.T) {
 }
 
 func FuzzParseTQ6(f *testing.F) {
-	// Seeds live in testdata/fuzz/FuzzParseTQ6. The key only feeds Pair.
+	// Seeds live in testdata/fuzz/FuzzParseTQ6, and every text of
+	// testdata/pem/openssl.txt that XML carries as it is. The key only feeds
+	// Pair.
 	p := newTQ6PKI(f)
+	for _, line := range strings.Split(string(readTestdata(f, "pem/openssl.txt")), "\n") {
+		hexText, _, _ := strings.Cut(line, "\t")
+		text, err := hex.DecodeString(hexText)
+		if err != nil || !xmlCarries(text) {
+			continue
+		}
+		f.Add(tq6Doc(certEl("usercert", string(text)), ""))
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tq6, err := ParseTQ6(bytes.NewReader(data))
 		if err != nil {

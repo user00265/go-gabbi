@@ -132,6 +132,9 @@
 //   - A certificate whose QSO date or DXCC value cannot be read is refused at
 //     load, where TrustedQSL finds no match when it picks a certificate. A
 //     DXCC value needs a digit and must not be negative ([ParseCertificate]).
+//   - [ParseTQ6] does not strip a UTF-8 byte order mark at the start of the
+//     text or right after the END line of the block before, as OpenSSL does,
+//     so it finds no certificate behind one.
 //   - [ParseTQ6] returns an error for a root or CA certificate it cannot read
 //     where TrustedQSL skips it. [ParseConfig] rejects a missing, digitless or
 //     overflowing version attribute.
@@ -155,13 +158,6 @@
 //     match limit, and tells the confirmation report from its failure pages by
 //     the report's header line (see its documentation).
 //
-// Where go-gabbi does not yet match TrustedQSL:
-//
-//   - [ParseTQ6] reads whole PEM lines and does not reproduce OpenSSL's reads
-//     of at most 254 bytes. It accepts a block whose first body line is 254
-//     spaces followed by base64 text, with a shorter line later in the body,
-//     where OpenSSL fails.
-//
 // From being a library, or from the Go libraries it uses:
 //
 //   - tqsl's exit statuses become errors; [Sign] has the table.
@@ -171,4 +167,9 @@
 //     [ExportPKCS12] writes no friendly name or request attributes.
 //   - Go's certificate parser rejects some names OpenSSL reads
 //     ([VerifyChain]).
+//   - Go's PEM and certificate parsers are stricter than OpenSSL's, so
+//     [ParseTQ6] refuses bytes after the certificate inside a PEM block, a
+//     line whose first non-blank character is '-' after the data (a BEGIN
+//     line there also ends the block), and a non-certificate block whose
+//     header has a line without ':'. OpenSSL accepts all three.
 package gabbi

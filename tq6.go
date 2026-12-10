@@ -42,17 +42,19 @@ type TQ6 struct {
 // [ErrConfigOutdated]. Input that decompresses to more than 4 MiB, or that
 // nests elements more than 32 deep, is rejected.
 //
-// Two edge cases of OpenSSL's PEM reader are not reproduced. With
-// PEM_FLAG_EAY_COMPATIBLE it strips trailing bytes that compare at most ' ' as
-// char (pem_lib.c, sanitize_line), which includes every byte from 0x80 where
-// char is signed (x86-64) and none where it is unsigned (arm64). ParseTQ6
-// keeps such a byte, as an unsigned-char build does, so the line fails to
-// decode. The other case is a first body line of 254 spaces followed by
-// base64 text on the same line, with a shorter line later in the body.
-// OpenSSL reads a line in pieces of at most 254 bytes, takes the spaces alone
-// for the blank line that ends a header, and then fails on the short line
-// (testdata/pem/openssl.txt). ParseTQ6 reads whole lines and does not
-// reproduce those reads, so it sees no header and accepts the block.
+// ParseTQ6 reads PEM text in pieces of at most 254 bytes, as OpenSSL does,
+// so a long run of spaces can read as a blank line. It is stricter than
+// OpenSSL on several malformed inputs, each with a row in
+// testdata/pem/openssl.txt: bytes after the certificate inside the block, a
+// line whose first non-blank character is '-' after the data, and a
+// non-certificate block whose header has a line without ':'. It also does
+// not strip a UTF-8 byte order mark at the start of the text or right after
+// the END line of the block before, as OpenSSL does. Another difference
+// depends on OpenSSL's build. With PEM_FLAG_EAY_COMPATIBLE OpenSSL strips
+// trailing bytes that compare at most ' ' as char (pem_lib.c, sanitize_line),
+// which includes every byte from 0x80 where char is signed (x86-64) and none
+// where it is unsigned (arm64). ParseTQ6 keeps such a byte, as an
+// unsigned-char build does, so the line fails to decode.
 func ParseTQ6(r io.Reader) (*TQ6, error) {
 	src, err := openTQSLData(r)
 	if err != nil {
@@ -183,14 +185,16 @@ func firstPEMCert(s string) (*x509.Certificate, error) {
 		// Cut at the next BEGIN line, so pem.Decode cannot skip a
 		// malformed block and return a later one.
 		block, rest := s, ""
-		if j := pemBeginLine(s[len(pemBegin):]); j >= 0 {
-			block, rest = s[:len(pemBegin)+j], s[len(pemBegin)+j:]
+		_, tail := pemPiece(s)
+		if j := pemBeginLine(tail); j >= 0 {
+			cut := len(s) - len(tail) + j
+			block, rest = s[:cut], s[cut:]
 		}
-		header, err := pemHeader(block)
+		header, text, err := pemBlock(block)
 		if err != nil {
 			return nil, fmt.Errorf("PEM block %d is malformed: %w", n, err)
 		}
-		b, _ := pem.Decode([]byte(block))
+		b, _ := pem.Decode([]byte(text))
 		if b == nil {
 			return nil, fmt.Errorf("PEM block %d is malformed", n)
 		}
@@ -213,73 +217,125 @@ func firstPEMCert(s string) (*x509.Certificate, error) {
 	}
 }
 
-// pemHeader reads the lines of block after its BEGIN line, up to the first
-// END line, as get_header_and_data does (pem_lib.c, PEM_read_bio with
-// PEM_FLAG_EAY_COMPATIBLE), and reports whether the block has a header. The
-// lines before the first blank line are a header when a blank line follows
-// or one of them holds ':'. Trailing bytes up to ' ' do not count, so a line
-// of only white space is blank. After the blank line each line must be at
-// most 64 characters and only the last may be shorter; a second blank line,
-// or a block with no data lines, is an error. A block with no END line is
-// left to pem.Decode. OpenSSL reads a line in pieces of at most 254 bytes,
-// and pemHeader reads whole lines; the "254 spaces" row of
-// testdata/pem/openssl.txt is where that makes a difference.
-func pemHeader(block string) (bool, error) {
+// pemPieceMax is the most bytes OpenSSL reads at a time while reading PEM
+// text: BIO_gets into a buffer of 255 bytes (pem_lib.c, LINESIZE).
+const pemPieceMax = 254
+
+// pemPiece cuts the next piece off s: the bytes up to and including a
+// newline, or pemPieceMax bytes when there is no newline sooner. A line of
+// more than pemPieceMax bytes is read as several pieces.
+func pemPiece(s string) (piece, rest string) {
+	n := min(len(s), pemPieceMax)
+	if i := strings.IndexByte(s[:n], '\n'); i >= 0 {
+		n = i + 1
+	}
+	return s[:n], s[n:]
+}
+
+// pemTrim strips the trailing bytes that sanitize_line strips with
+// PEM_FLAG_EAY_COMPATIBLE: every byte up to ' ', the newline included.
+func pemTrim(piece string) string {
+	for piece != "" && piece[len(piece)-1] <= ' ' {
+		piece = piece[:len(piece)-1]
+	}
+	return piece
+}
+
+// pemBlock reads the pieces of block after the one holding its BEGIN line,
+// up to the first END piece, as get_header_and_data does (pem_lib.c,
+// PEM_read_bio with PEM_FLAG_EAY_COMPATIBLE). It reports whether the block
+// has a header, and returns the text OpenSSL reads from it, with the pieces
+// of one line joined (the decoded result is the same): each piece with its
+// trailing bytes up to ' ' stripped, ending at the END piece. The pieces
+// before the first blank one are a header when a blank piece follows or one
+// of them holds ':'. A piece that is empty once stripped is blank, so 254
+// spaces at the start of a line read as a blank line, but a blank piece that
+// follows one cut at 254 bytes without a newline is only the rest of that
+// line. That holds within the block: the pieces of the BEGIN line itself do
+// not count, so a blank piece after a cut BEGIN piece is a blank line. After
+// the blank piece each piece must be at most 64 characters and only the last
+// may be shorter; a second blank piece, or a block with no data, is an
+// error, and so is a block without an END piece.
+func pemBlock(block string) (header bool, text string, err error) {
 	const (
 		maybeHeader = iota
 		inHeader
 		postHeader
 	)
-	state, before, after, short := maybeHeader, 0, 0, false
-	_, body, _ := strings.Cut(block, "\n")
-	for _, line := range strings.Split(body, "\n") {
-		if state == maybeHeader && strings.Contains(line, ":") {
+	state, before, after, short, partial := maybeHeader, 0, 0, false, false
+	first, _ := pemPiece(block)
+	var b strings.Builder
+	b.WriteString(pemTrim(first) + "\n")
+	for at := len(first); at < len(block); {
+		piece, _ := pemPiece(block[at:])
+		at += len(piece)
+		continued := partial
+		partial = len(piece) == pemPieceMax && piece[pemPieceMax-1] != '\n'
+		if state == maybeHeader && strings.Contains(piece, ":") {
 			state = inHeader
 		}
-		line = strings.TrimRightFunc(line, func(r rune) bool { return r <= ' ' })
-		switch {
-		case line == "":
+		line := pemTrim(piece)
+		endsLine := piece[len(piece)-1] == '\n'
+		if line == "" {
+			if continued {
+				if s := b.String(); endsLine && s[len(s)-1] != '\n' {
+					b.WriteByte('\n')
+				}
+				continue
+			}
 			if state == postHeader {
-				return false, errors.New("second blank line")
+				return false, "", errors.New("second blank line")
 			}
 			state = postHeader
+			b.WriteByte('\n')
 			continue
+		}
+		switch {
 		case strings.HasPrefix(line, "-----END "):
 			if state == maybeHeader {
 				after, before = before, 0
 			}
 			if after == 0 {
-				return false, errors.New("no data")
+				return false, "", errors.New("no data")
 			}
-			return before > 0, nil
+			if s := b.String(); s[len(s)-1] != '\n' {
+				b.WriteByte('\n')
+			}
+			return before > 0, b.String() + line + "\n", nil
 		case short:
-			return false, errors.New("short line before the end")
+			return false, "", errors.New("short line before the end")
 		case state != postHeader:
 			before++
 		case len(line) > 64:
-			return false, errors.New("line longer than 64 characters after the header")
+			return false, "", errors.New("line longer than 64 characters after the header")
 		default:
 			short = len(line) < 64
 			after++
 		}
+		b.WriteString(line)
+		if endsLine {
+			b.WriteByte('\n')
+		}
 	}
-	return false, nil
+	return false, "", errors.New("no END line")
 }
 
 // pemBegin opens a PEM encapsulation boundary line.
 const pemBegin = "-----BEGIN "
 
-// pemBeginLine finds the next complete BEGIN boundary. OpenSSL strips trailing
-// whitespace before checking for the final five dashes (PEM_read_bio_X509,
-// OpenSSL 3.6.5); incomplete lines and lines ending in other text are skipped.
+// pemBeginLine finds the next piece that is a complete BEGIN boundary line.
+// OpenSSL strips trailing bytes up to ' ' before checking for the final five
+// dashes (PEM_read_bio_X509, OpenSSL 3.6.5); incomplete pieces and pieces
+// ending in other text are skipped.
 func pemBeginLine(s string) int {
 	for offset := 0; offset < len(s); {
-		line, _, _ := strings.Cut(s[offset:], "\n")
+		piece, _ := pemPiece(s[offset:])
+		line := pemTrim(piece)
 		if strings.HasPrefix(line, pemBegin) &&
-			strings.HasSuffix(strings.TrimRight(line[len(pemBegin):], " \t\r\v\f"), "-----") {
+			strings.HasSuffix(line[len(pemBegin):], "-----") {
 			return offset
 		}
-		offset += len(line) + 1
+		offset += len(piece)
 	}
 	return -1
 }

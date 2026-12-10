@@ -26,8 +26,10 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
-static char b64[4096];
+static char b64[8192];
 static int nlines;
+static unsigned char der[4096];
+static int dlen;
 static char out[16384];
 static size_t n;
 
@@ -35,6 +37,12 @@ static void put(const char *s) {
 	size_t l = strlen(s);
 	memcpy(out + n, s, l);
 	n += l;
+}
+
+/* encode sets b64 and nlines from d, a DER string of n bytes. */
+static void encode(const unsigned char *d, int n) {
+	EVP_EncodeBlock((unsigned char *)b64, d, n);
+	nlines = ((int)strlen(b64) + 63) / 64;
 }
 
 /* line appends s and a newline. */
@@ -112,6 +120,57 @@ static const char *labels[] = {
 	"253 spaces before the first body line, short line inside",
 	"254 spaces before the first body line",
 	"300 spaces after BEGIN",
+	"253 spaces before the first body line",
+	"255 spaces before the first body line",
+	"255 spaces before the first body line, short line inside",
+	"508 spaces before the first body line",
+	"254 spaces on a line of their own before the body",
+	"254 spaces on a line of their own, then a blank line",
+	"300 base64 characters on the first body line",
+	"254 base64 characters on the first body line",
+	"254 base64 characters on the first body line, short line inside",
+	"base64 line padded with 300 spaces, short line inside",
+	"base64 line padded with 444 spaces, short line inside",
+	"colon in the second piece of a long first line",
+	"header line longer than 254 bytes",
+	"250 spaces before END",
+	"300 spaces after END",
+	"END on the piece after a padded last body line",
+	"253 spaces and CRLF before the first body line",
+	"253 spaces and CRLF before the first body line, short line inside",
+	"BEGIN line of 254 bytes, short line inside",
+	"BEGIN line of 253 bytes, short line inside",
+	"300 spaces after BEGIN, short line inside",
+	"BEGIN after 254 bytes on its line",
+	"DER followed by three zero bytes",
+	"DER followed by a second copy of the DER",
+	"DER followed by 48 bytes of 0xFF",
+	"DER cut short by one byte",
+	"valid base64 line before END",
+	"invalid base64 line before END",
+	"line -junk before END",
+	"BEGIN line before END",
+	"line -junk, a base64 line, then END",
+	"line -junk in the middle of the data",
+	"END line with leading spaces followed by a second block",
+	"UTF-8 byte order mark before BEGIN at the start",
+	"UTF-8 byte order mark on a line of its own before BEGIN",
+	"UTF-8 byte order mark before BEGIN after a key block",
+	"UTF-8 byte order mark before BEGIN on the second line",
+	"byte 0x01 at the end of a body line",
+	"byte 0x0B at the end of a body line",
+	"byte 0x01 at the end of the BEGIN line",
+	"byte 0x01 at the end of the END line",
+	"END piece of 254 bytes followed by text",
+	"text after END on a line whose END starts a later piece",
+	"text after END on a line whose END starts a later piece, no newline",
+	"key with a colon on a later line, no blank line first",
+	"key with a colon in the second piece of a long first line, no blank line",
+	"key with a colon in the second piece of a long first line and a blank line",
+	"no END line",
+	"key with a Comment header, a line without a colon and a blank line first",
+	"key with a header of one line without a colon and a blank line first",
+	"key with a line without a colon, a Comment line and a blank line first",
 };
 
 static void spaces(int k) {
@@ -129,9 +188,42 @@ static void split(void) {
 	body(3, nlines);
 }
 
+/* chars appends b64 characters [from, to) with no line end. */
+static void chars(int from, int to) {
+	memcpy(out + n, b64 + from, to - from);
+	n += to - from;
+}
+
+/* tail appends b64 from character from to the end in lines of 64, the first
+ * of 10 characters when shortfirst is set. */
+static void tail(int from, int shortfirst) {
+	int len = (int)strlen(b64);
+	if (shortfirst) {
+		chars(from, from + 10);
+		put("\n");
+		from += 10;
+	}
+	for (; from < len; from += 64) {
+		chars(from, len - from < 64 ? len : from + 64);
+		put("\n");
+	}
+}
+
+/* shortbegin writes a BEGIN line of total bytes, then a short line inside. */
+static void shortbegin(int total) {
+	put(BEGIN);
+	spaces(total - (int)strlen(BEGIN));
+	put("\n");
+	chars(0, 64); put("\n");
+	tail(64, 1);
+	line(END);
+}
+
 static void build(int c) {
 	char buf[256];
+	unsigned char d2[4096];
 	n = 0;
+	encode(der, dlen);
 	switch (c) {
 	case 0: cert(); break;
 	case 1: line(BEGIN); line("Comment: x"); body(0, nlines); line(END); break;
@@ -183,6 +275,77 @@ static void build(int c) {
 	case 34: line(BEGIN); spaces(253); split(); line(END); break;
 	case 35: line(BEGIN); spaces(254); body(0, nlines); line(END); break;
 	case 36: line(BEGIN); spaces(300); line(""); body(0, nlines); line(END); break;
+	case 37: line(BEGIN); spaces(253); body(0, nlines); line(END); break;
+	case 38: line(BEGIN); spaces(255); body(0, nlines); line(END); break;
+	case 39: line(BEGIN); spaces(255); split(); line(END); break;
+	case 40: line(BEGIN); spaces(508); body(0, nlines); line(END); break;
+	case 41: line(BEGIN); spaces(254); line(""); body(0, nlines); line(END); break;
+	case 42: line(BEGIN); spaces(254); line(""); line(""); body(0, nlines); line(END); break;
+	case 43: line(BEGIN); chars(0, 300); put("\n"); tail(300, 0); line(END); break;
+	case 44: line(BEGIN); chars(0, 254); put("\n"); tail(254, 0); line(END); break;
+	case 45: line(BEGIN); chars(0, 254); put("\n"); tail(254, 1); line(END); break;
+	case 46: line(BEGIN); chars(0, 64); spaces(300); put("\n"); tail(64, 1); line(END); break;
+	case 47: line(BEGIN); chars(0, 64); spaces(444); put("\n"); tail(64, 1); line(END); break;
+	case 48: line(BEGIN); chars(0, 260); put(":"); chars(260, 270); put("\n"); tail(270, 0); line(END); break;
+	case 49:
+		line(BEGIN); line("Proc-Type: 4,ENCRYPTED"); put("DEK-Info: AES-128-CBC,");
+		for (int i = 0; i < 280; i++) put("0");
+		put("\n"); line(""); body(0, nlines); line(END); break;
+	case 50: line(BEGIN); body(0, nlines); spaces(250); line(END); break;
+	case 51: line(BEGIN); body(0, nlines); put(END); spaces(300); put("\n"); break;
+	case 52:
+		line(BEGIN); body(0, nlines - 1);
+		chars((nlines - 1) * 64, (int)strlen(b64));
+		spaces(254 - ((int)strlen(b64) - (nlines - 1) * 64));
+		line(END); break;
+	case 53: line(BEGIN); spaces(253); put("\r\n"); body(0, nlines); line(END); break;
+	case 54: line(BEGIN); spaces(253); put("\r\n"); chars(0, 64); put("\n"); tail(64, 1); line(END); break;
+	case 55: shortbegin(254); break;
+	case 56: shortbegin(253); break;
+	case 57: put(BEGIN); spaces(300); put("\n"); chars(0, 64); put("\n"); tail(64, 1); line(END); break;
+	case 58: for (int i = 0; i < 254; i++) put("x"); line(BEGIN); body(0, nlines); line(END); break;
+	case 59: memcpy(d2, der, dlen); memset(d2 + dlen, 0, 3); encode(d2, dlen + 3); cert(); break;
+	case 60: memcpy(d2, der, dlen); memcpy(d2 + dlen, der, dlen); encode(d2, 2 * dlen); cert(); break;
+	case 61: memcpy(d2, der, dlen); memset(d2 + dlen, 0xFF, 48); encode(d2, dlen + 48); cert(); break;
+	case 62: encode(der, dlen - 1); cert(); break;
+	case 63: line(BEGIN); body(0, nlines); line("junk"); line(END); break;
+	case 64: line(BEGIN); body(0, nlines); line("ju!k"); line(END); break;
+	case 65: line(BEGIN); body(0, nlines); line("-junk"); line(END); break;
+	case 66: line(BEGIN); body(0, nlines); line("-----BEGIN X-----"); line(END); break;
+	case 67: line(BEGIN); body(0, nlines); line("-junk"); line("AAAA"); line(END); break;
+	case 68: line(BEGIN); body(0, 3); line("-junk"); body(3, nlines); line(END); break;
+	case 69: line(BEGIN); body(0, nlines); line("  " END); cert(); break;
+	case 70: put("\xef\xbb\xbf"); cert(); break;
+	case 71: put("\xef\xbb\xbf\n"); cert(); break;
+	case 72: line(KBEGIN); line(KLINE); line(KEND); put("\xef\xbb\xbf"); cert(); break;
+	case 73: line("x"); put("\xef\xbb\xbf"); cert(); break;
+	case 74: line(BEGIN); body_w(0, nlines, 64, "", "\x01\n"); line(END); break;
+	case 75: line(BEGIN); body_w(0, nlines, 64, "", "\x0b\n"); line(END); break;
+	case 76: line(BEGIN "\x01"); body(0, nlines); line(END); break;
+	case 77: line(BEGIN); body(0, nlines); line(END "\x01"); break;
+	case 78: line(BEGIN); body(0, nlines); put(END); spaces(229); line("trailing"); break;
+	case 79:
+	case 80:
+		line(BEGIN); body(0, nlines - 1);
+		chars((nlines - 1) * 64, (int)strlen(b64));
+		spaces(254 - ((int)strlen(b64) - (nlines - 1) * 64));
+		put(END " trailing");
+		if (c == 79)
+			put("\n");
+		break;
+	case 81: line(KBEGIN); line(KLINE); line("Comment: x"); line(KLINE); line(KEND); cert(); break;
+	case 82:
+	case 83:
+		line(KBEGIN);
+		for (int i = 0; i < 260; i++) put("a");
+		line(":v");
+		if (c == 83)
+			line("");
+		line(KLINE); line(KEND); cert(); break;
+	case 84: line(BEGIN); body(0, nlines); break;
+	case 85: line(KBEGIN); line("Comment: x"); line("foo"); line(""); line(KLINE); line(KEND); cert(); break;
+	case 86: line(KBEGIN); line("foo"); line(""); line(KLINE); line(KEND); cert(); break;
+	case 87: line(KBEGIN); line("foo"); line("Comment: x"); line(""); line(KLINE); line(KEND); cert(); break;
 	}
 }
 
@@ -193,13 +356,10 @@ static int no_password(char *buf, int size, int rwflag, void *u) {
 
 int main(void) {
 	FILE *f = fopen("../ca/0a.der", "rb");
-	unsigned char der[4096];
 	if (f == NULL)
 		return 1;
-	int dlen = (int)fread(der, 1, sizeof der, f);
+	dlen = (int)fread(der, 1, sizeof der, f);
 	fclose(f);
-	EVP_EncodeBlock((unsigned char *)b64, der, dlen);
-	nlines = ((int)strlen(b64) + 63) / 64;
 	for (int c = 0; c < (int)(sizeof labels / sizeof labels[0]); c++) {
 		build(c);
 		printf("# %s\n", labels[c]);
