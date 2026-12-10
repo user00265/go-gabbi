@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,6 +14,10 @@ import (
 )
 
 // ReportQuery selects confirmation records. Dates and times are formatted in UTC.
+// Printing a ReportQuery, a pointer to one, or a struct that holds one in an
+// exported field, slice or map does not show the password. Inside an unexported
+// field of another struct fmt prints the fields itself, password included, and
+// an encoder that reads fields by reflection, such as encoding/json, does too.
 type ReportQuery struct {
 	Login, Password                        string
 	QSLOnly                                *bool
@@ -23,7 +28,38 @@ type ReportQuery struct {
 	MyDetail, QSLDetail, WithOwn           bool
 }
 
+// Format writes the query with the password replaced by REDACTED, for every
+// verb and flag: GoString for %#v and String for the rest. fmt calls it only
+// when it can reach the value; see ReportQuery.
+func (q ReportQuery) Format(f fmt.State, verb rune) {
+	if verb == 'v' && f.Flag('#') {
+		_, _ = io.WriteString(f, q.GoString())
+		return
+	}
+	_, _ = io.WriteString(f, q.String())
+}
+
+// String returns the query with the password replaced by REDACTED.
+func (q ReportQuery) String() string {
+	type plain ReportQuery
+	q.Password = "REDACTED"
+	return fmt.Sprintf("%+v", plain(q))
+}
+
+// GoString returns the query in Go syntax with the password replaced by
+// REDACTED.
+func (q ReportQuery) GoString() string {
+	type plain ReportQuery
+	q.Password = "REDACTED"
+	return "service.ReportQuery" + strings.TrimPrefix(fmt.Sprintf("%#v", plain(q)), "service.plain")
+}
+
 // Confirmations returns the unparsed report stream. The caller must close it.
+// The service takes the login and password in the URL query, so a RoundTripper
+// that logs request URLs logs the password, and the base URL should use HTTPS.
+// The report is recognized by the header line and the two failure pages by
+// their text, which is how Wavelog does it (application/controllers/Lotw.php:762,
+// 771, 776); TrustedQSL tells them apart differently (apps/tqsl.cpp:4732-4748).
 // Its Referer is limited to the configured origin. A caller's redirect policy
 // or transport can change headers, and redirect destinations can contain
 // credentials supplied by the server.

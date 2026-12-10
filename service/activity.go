@@ -1,12 +1,14 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -22,7 +24,8 @@ type UserActivity struct {
 	LastUpload time.Time
 }
 
-// UserActivity retrieves activity updated since the supplied time.
+// UserActivity retrieves activity updated since the supplied time. The format
+// is described at https://lotw.arrl.org/lotw-help/developer-query-lotw-users/.
 func (c *Client) UserActivity(ctx context.Context, since time.Time) (Activity, error) {
 	req, err := c.request(ctx, http.MethodGet, "/lotw-user-activity.csv", nil, nil)
 	if err != nil {
@@ -56,8 +59,17 @@ func (c *Client) UserActivity(ctx context.Context, since time.Time) (Activity, e
 	return Activity{Users: users}, nil
 }
 
+// parseActivity reads the rows "callsign,YYYY-MM-DD,HH:MM:SS" of
+// https://lotw.arrl.org/lotw-help/developer-query-lotw-users/. It drops a UTF-8
+// byte order mark before the first row and trims spaces around each field;
+// these two tolerances are go-gabbi's own. Any other malformed row fails the
+// whole parse and no rows are returned.
 func parseActivity(input io.Reader) ([]UserActivity, error) {
-	r := csv.NewReader(input)
+	buffered := bufio.NewReader(input)
+	if p, err := buffered.Peek(3); err == nil && string(p) == "\xef\xbb\xbf" {
+		_, _ = buffered.Discard(3)
+	}
+	r := csv.NewReader(buffered)
 	r.FieldsPerRecord = 3
 	var users []UserActivity
 	for {
@@ -79,6 +91,9 @@ func parseActivity(input io.Reader) ([]UserActivity, error) {
 			return nil, fmt.Errorf("activity line %d: %w", pe.Line, ErrUnexpectedResponse)
 		}
 		line, _ := r.FieldPos(0)
+		for i := range row {
+			row[i] = strings.Trim(row[i], " ")
+		}
 		date, err := time.Parse("2006-01-02 15:04:05", row[1]+" "+row[2])
 		if err != nil || row[0] == "" {
 			return nil, fmt.Errorf("activity line %d: %w", line, ErrUnexpectedResponse)

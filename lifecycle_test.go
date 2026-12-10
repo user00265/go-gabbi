@@ -185,7 +185,7 @@ func TestLocalCALifecycle(t *testing.T) {
 	clearRSAKey(t, key1)
 
 	setUploadExpectation(tq5New, "kf0tst-new.tq5", "<!-- .UPL. accepted --><!-- .UPLMESSAGE. Your certificate request has been received -->")
-	res, err := client.Upload(ctx, bytes.NewReader(tq5New), "kf0tst-new.tq5")
+	res, err := client.Upload(ctx, bytes.NewReader(tq5New), "kf0tst-new.tq5", service.RequestUpload)
 	if err != nil {
 		t.Fatalf("Upload(.tq5): %v", err)
 	}
@@ -563,7 +563,7 @@ func TestLocalCALifecycle(t *testing.T) {
 	// Upload the gzipped .tq8 and verify exact bytes and accepted message.
 	tq8Bytes := tq8Buf.Bytes()
 	setUploadExpectation(tq8Bytes, "kf0tst.tq8", "<!-- .UPL. accepted --><!-- .UPLMESSAGE. File queued for processing -->")
-	res, err = client.Upload(ctx, bytes.NewReader(tq8Bytes), "kf0tst.tq8")
+	res, err = client.Upload(ctx, bytes.NewReader(tq8Bytes), "kf0tst.tq8", service.LogUpload)
 	if err != nil {
 		t.Fatalf("Upload(.tq8): %v", err)
 	}

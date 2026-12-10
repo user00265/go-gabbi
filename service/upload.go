@@ -12,6 +12,22 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
+)
+
+// UploadKind says what an upload carries. The service's reply is read
+// differently for each kind, as TrustedQSL does by the type of file it sends
+// (apps/tqsl.cpp:3260).
+type UploadKind int
+
+// Kinds of upload. The zero value is not a kind.
+const (
+	// LogUpload is a signed log, a .tq8 file.
+	LogUpload UploadKind = iota + 1
+	// RequestUpload is a certificate request, a .tq5 file. Its reply is
+	// rejected when the message reports a request error (apps/tqsl.cpp:3252,
+	// 3268-3274).
+	RequestUpload
 )
 
 // UploadResult contains the service's upload message.
@@ -26,17 +42,31 @@ type ContextReader interface {
 	ReadContext(context.Context, []byte) (int, error)
 }
 
-// Upload sends a file to the service using bounded buffering. Cancellation
-// stops further reads. An input implementing ContextReader can interrupt a
-// blocked read on cancellation or when the transport closes the request body;
-// Upload waits for any active ReadContext to finish before returning.
-// An ordinary io.Reader cannot be interrupted: its blocked Read can delay
-// Upload or retain a transport goroutine until the caller unblocks it. The
-// caller must not reuse the input while a read remains active. Upload never
+// Upload sends a file to the service using bounded buffering. The body is
+// sent with chunked transfer encoding, because its length is not known.
+//
+// The reply is read as kind says. Any kind other than LogUpload or
+// RequestUpload returns an error wrapping ErrInvalidUpload before a request is
+// made. A reply over 1 MiB is an error wrapping ErrUnexpectedResponse.
+// TrustedQSL sets no limit; the bound is go-gabbi's, so that a server cannot
+// make it hold an unbounded reply. The HTTP status of the reply is ignored, as
+// TrustedQSL ignores it. The filename goes into the multipart part as given.
+// TrustedQSL names a log "<TQSLUpl 20261209-1234> name.tq8" and sends the path
+// of a request (apps/tqsl.cpp:2965, 7410).
+//
+// Cancellation stops further reads. An input implementing ContextReader can
+// interrupt a blocked read on cancellation or when the transport closes the
+// request body; Upload waits for any active ReadContext to finish before
+// returning. An ordinary io.Reader cannot be interrupted: its blocked Read can
+// delay Upload or retain a transport goroutine until the caller unblocks it.
+// The caller must not reuse the input while a read remains active. Upload never
 // closes the input. Streaming bodies cannot be replayed for 307/308 redirects.
-func (c *Client) Upload(ctx context.Context, r io.Reader, filename string) (UploadResult, error) {
+func (c *Client) Upload(ctx context.Context, r io.Reader, filename string, kind UploadKind) (UploadResult, error) {
 	if c == nil || c.HTTP == nil {
 		return UploadResult{}, ErrNoClient
+	}
+	if kind != LogUpload && kind != RequestUpload {
+		return UploadResult{}, fmt.Errorf("upload kind %d: %w", kind, ErrInvalidUpload)
 	}
 	if ctx == nil {
 		return UploadResult{}, fmt.Errorf("upload: %w", ErrTransport)
@@ -86,7 +116,7 @@ func (c *Client) Upload(ctx context.Context, r io.Reader, filename string) (Uplo
 	if len(b) > 1<<20 {
 		return UploadResult{}, fmt.Errorf("upload response: %w", ErrUnexpectedResponse)
 	}
-	return parseUploadResponse(string(b), filename)
+	return parseUploadResponse(string(b), kind)
 }
 
 type uploadInput struct {
@@ -153,26 +183,95 @@ func (b *uploadBody) wait() {
 	}
 }
 
-func parseUploadResponse(body, filename string) (UploadResult, error) {
-	status := regexp.MustCompile(`(?i)<!--\s*\.UPL\.\s*([^-]+?)\s*-->`).FindStringSubmatch(body)
-	message := regexp.MustCompile(`(?is)<!--\s*\.UPLMESSAGE\.\s*(.*?)\s*-->`).FindStringSubmatch(body)
-	text := ""
-	if len(message) > 1 {
-		text = strings.TrimSpace(regexp.MustCompile(`\n +`).ReplaceAllString(message[1], " "))
+// tqslSpace is what PCRE2's \s matches and wxString::Trim removes from ASCII
+// text: space, tab, newline, vertical tab, form feed and carriage return.
+// Go's \s lacks the vertical tab.
+const tqslSpace = " \t\n\v\f\r"
+
+// The patterns of apps/tqsl_prefs.h:71-73 and apps/tqsl.cpp:3251-3252, as
+// wxWidgets 3.2 compiles them: a dot matches any character, a newline
+// included.
+var (
+	uploadStatusRE  = regexp.MustCompile(`(?s)<!-- .UPL.[\t\n\v\f\r ]*([^-]+)[\t\n\v\f\r ]*-->`)
+	uploadMessageRE = regexp.MustCompile(`(?s)<!-- .UPLMESSAGE.[\t\n\v\f\r ]*(.+)[\t\n\v\f\r ]*-->`)
+	stripSpacesRE   = regexp.MustCompile(`\n +`)
+	certRequestRE   = regexp.MustCompile(`(?s)Started processing.*\n.*Your certificate request contains error`)
+)
+
+// widen turns each byte into the rune of the same value, so that a pattern
+// sees one character per byte as it does in TrustedQSL: wxString::FromAscii
+// (wxWidgets 3.2.12) gives each byte its own character, and a UTF-8 sequence
+// is two or three of them.
+func widen(s string) string {
+	w := make([]byte, 0, 2*len(s))
+	for i := 0; i < len(s); i++ {
+		w = utf8.AppendRune(w, rune(s[i]))
 	}
-	if len(status) < 2 {
+	return string(w)
+}
+
+// narrow undoes widen on a piece of a widened string. Every rune is below 256.
+func narrow(s string) string {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		b = append(b, byte(r))
+	}
+	return string(b)
+}
+
+// cutAtNUL ends a reply at its first NUL byte, as FromAscii(c_str()) does in
+// apps/tqsl.cpp:3246 and 3961.
+func cutAtNUL(body string) string {
+	if i := strings.IndexByte(body, 0); i >= 0 {
+		return body[:i]
+	}
+	return body
+}
+
+// isAccepted reports whether s, with its ASCII letters lowercased, is
+// "accepted", as apps/tqsl.cpp:3256 compares the status. wxString::Lower
+// (wxWidgets 3.2.12) lowercases each character with the C library's towlower.
+// towlower maps no character from 0x80 to 0xFF to an ASCII letter. The one
+// ASCII capital a locale lowers differently is I in Turkish and Azerbaijani,
+// and "accepted" has no i.
+func isAccepted(s string) bool {
+	const want = "accepted"
+	if len(s) != len(want) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// parseUploadResponse reads a reply as apps/tqsl.cpp:3243-3305 does, with
+// the default patterns of apps/tqsl_prefs.h:71-73. The reply ends at its
+// first NUL byte and each byte is one character to the patterns. A message
+// runs to the last "-->" in the body, and a status marker that does not fit
+// the pattern exactly is an unexpected response. The message keeps the
+// service's bytes.
+func parseUploadResponse(body string, kind UploadKind) (UploadResult, error) {
+	wide := widen(cutAtNUL(body))
+	status := uploadStatusRE.FindStringSubmatch(wide)
+	if status == nil {
 		return UploadResult{}, ErrUnexpectedResponse
 	}
-	if !strings.EqualFold(strings.TrimSpace(status[1]), "accepted") || (strings.EqualFold(filenameExtension(filename), ".tq5") && regexp.MustCompile(`(?s)Started processing[^\n]*\n[^\n]*Your certificate request contains error`).MatchString(text)) {
+	text := ""
+	if m := uploadMessageRE.FindStringSubmatch(wide); m != nil {
+		text = stripSpacesRE.ReplaceAllString(strings.Trim(narrow(m[1]), tqslSpace), "\n")
+	}
+	if !isAccepted(strings.Trim(narrow(status[1]), tqslSpace)) {
+		return UploadResult{}, &RejectedError{Message: text}
+	}
+	if kind == RequestUpload && certRequestRE.MatchString(text) {
 		return UploadResult{}, &RejectedError{Message: text}
 	}
 	return UploadResult{Message: text}, nil
-}
-
-func filenameExtension(name string) string {
-	i := strings.LastIndexByte(name, '.')
-	if i < 0 {
-		return ""
-	}
-	return name[i:]
 }

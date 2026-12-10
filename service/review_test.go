@@ -44,7 +44,8 @@ func TestResponseBodyCancellation(t *testing.T) {
 			t.Run(operation+map[bool]string{false: "/cancel", true: "/deadline"}[deadline], func(t *testing.T) {
 				bodyRead := make(chan struct{})
 				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					// synthetic: k0swe/lotw-qsl api/openapi.yaml; TrustedQSL apps/tqsl.cpp:3246-3305,3408-3423; activity inferred in knowledge §21.4.
+					// synthetic: k0swe/lotw-qsl api/openapi.yaml; TrustedQSL apps/tqsl.cpp:3246-3305,3408-3423;
+					// activity rows from https://lotw.arrl.org/lotw-help/developer-query-lotw-users/
 					if operation == "report-stream" {
 						_, _ = io.WriteString(w, "ARRL Logbook of the World Status Report")
 					}
@@ -75,7 +76,7 @@ func TestResponseBodyCancellation(t *testing.T) {
 					var err error
 					switch operation {
 					case "upload":
-						_, err = c.Upload(ctx, strings.NewReader("x"), "file.tq8")
+						_, err = c.Upload(ctx, strings.NewReader("x"), "file.tq8", LogUpload)
 					case "status":
 						_, err = c.CertStatus(ctx, big.NewInt(1))
 					case "activity":
@@ -189,7 +190,7 @@ func TestUploadStreamsBeforeInputEOF(t *testing.T) {
 	}))
 	defer s.Close()
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
-	_, err := c.Upload(context.Background(), &gatedUploadReader{consumed: consumed}, "large.tq8")
+	_, err := c.Upload(context.Background(), &gatedUploadReader{consumed: consumed}, "large.tq8", LogUpload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestUploadCancellationStopsInput(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { _, _ = io.Copy(io.Discard, req.Body) }))
 	defer s.Close()
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
-	_, err := c.Upload(ctx, r, "file.tq8")
+	_, err := c.Upload(ctx, r, "file.tq8", LogUpload)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error %v", err)
 	}
@@ -240,7 +241,7 @@ func TestUploadInputReadErrorSanitized(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
 	defer s.Close()
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
-	_, err := c.Upload(context.Background(), failedUploadReader{}, "x.tq8")
+	_, err := c.Upload(context.Background(), failedUploadReader{}, "x.tq8", LogUpload)
 	if !errors.Is(err, ErrTransport) || strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "https://") {
 		t.Fatalf("error %v", err)
 	}
@@ -268,7 +269,7 @@ func TestUploadEarlyResponseStopsProducer(t *testing.T) {
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := c.Upload(ctx, r, "x.tq8")
+	_, err := c.Upload(ctx, r, "x.tq8", LogUpload)
 	if !errors.Is(err, ErrTransport) {
 		t.Fatalf("early response error %v", err)
 	}
@@ -327,7 +328,7 @@ func TestUploadContextReaderReturnsBeforeRelease(t *testing.T) {
 			defer cancel()
 			c := Client{HTTP: s.Client(), BaseURL: s.URL}
 			done := make(chan error, 1)
-			go func() { _, err := c.Upload(ctx, r, "x.tq8"); done <- err }()
+			go func() { _, err := c.Upload(ctx, r, "x.tq8", LogUpload); done <- err }()
 			select {
 			case <-r.entered:
 			case err := <-done:
@@ -382,7 +383,7 @@ func TestUploadContextReaderStopsOnEarlyResponse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
-	_, err := c.Upload(ctx, r, "x.tq8")
+	_, err := c.Upload(ctx, r, "x.tq8", LogUpload)
 	if !errors.Is(err, ErrTransport) {
 		t.Fatalf("error %v", err)
 	}
@@ -420,7 +421,7 @@ func TestUploadWaitsForContextReaderBeforeReturn(t *testing.T) {
 	})}
 	c := Client{HTTP: httpClient, BaseURL: "https://example.invalid"}
 	done := make(chan error, 1)
-	go func() { _, err := c.Upload(context.Background(), r, "x.tq8"); done <- err }()
+	go func() { _, err := c.Upload(context.Background(), r, "x.tq8", LogUpload); done <- err }()
 	select {
 	case <-r.stopping:
 	case <-time.After(3 * time.Second):
@@ -455,7 +456,7 @@ func TestUploadBlockedReaderCanFinishAfterCancellation(t *testing.T) {
 	defer cancel()
 	c := Client{HTTP: s.Client(), BaseURL: s.URL}
 	done := make(chan error, 1)
-	go func() { _, err := c.Upload(ctx, r, "x.tq8"); done <- err }()
+	go func() { _, err := c.Upload(ctx, r, "x.tq8", LogUpload); done <- err }()
 	select {
 	case <-r.entered:
 	case <-time.After(3 * time.Second):
@@ -490,22 +491,5 @@ func TestResponseDeadlineErrorWithoutContextExpiry(t *testing.T) {
 	_, err := c.CertStatus(context.Background(), big.NewInt(1))
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTransport) {
 		t.Fatalf("error %v", err)
-	}
-}
-
-func TestCertStatusDuplicateStatus(t *testing.T) {
-	for _, body := range []string{
-		// synthetic: format from TrustedQSL apps/tqsl.cpp:3408-3423.
-		"<root><Status>Expired</Status><Status>Unrevoked</Status></root>",
-		"<root><Status>Unrevoked</Status><Status>Expired</Status></root>",
-		"<root><Status>Unrevoked</Status><Status>Unrevoked</Status></root>",
-	} {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
-		c := Client{HTTP: s.Client(), BaseURL: s.URL}
-		_, err := c.CertStatus(context.Background(), big.NewInt(1))
-		s.Close()
-		if !errors.Is(err, ErrUnexpectedResponse) {
-			t.Errorf("%q: %v", body, err)
-		}
 	}
 }

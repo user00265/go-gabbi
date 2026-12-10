@@ -53,7 +53,7 @@ func TestUpload(t *testing.T) {
 			}))
 			defer s.Close()
 			c := Client{HTTP: s.Client(), BaseURL: s.URL, UserAgent: "test-agent"}
-			got, err := c.Upload(context.Background(), strings.NewReader("payload"), "test.tq5")
+			got, err := c.Upload(context.Background(), strings.NewReader("payload"), "test.tq5", RequestUpload)
 			if !errors.Is(err, tc.target) {
 				t.Fatalf("error %v, want %v", err, tc.target)
 			}
@@ -124,7 +124,9 @@ func TestConfirmations(t *testing.T) {
 }
 
 func TestConfirmationResponses(t *testing.T) {
-	// synthetic: format from TrustedQSL apps/tqsl.cpp and k0swe/lotw-qsl api/openapi.yaml.
+	// synthetic: the two failure strings and the 6000-byte window come from
+	// Wavelog (application/controllers/Lotw.php:762, 771, 776). TrustedQSL has
+	// neither.
 	for _, tc := range []struct {
 		body   string
 		target error
@@ -147,7 +149,8 @@ func TestConfirmationResponses(t *testing.T) {
 }
 
 func TestUserActivity(t *testing.T) {
-	// synthetic: inferred format from docs/knowledge.md §21.4; not a recorded response.
+	// synthetic: row format from https://lotw.arrl.org/lotw-help/developer-query-lotw-users/;
+	// not a recorded response.
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		body   string
@@ -213,31 +216,11 @@ func TestDefaultEndpointAndAgent(t *testing.T) {
 		if r.URL.String() != "https://lotw.arrl.org/lotw-user-activity.csv" || r.UserAgent() != "go-gabbi" || r.Header.Get("If-Modified-Since") != "" {
 			t.Errorf("unexpected default request: %s %s", r.URL, r.UserAgent())
 		}
-		// synthetic: inferred format from docs/knowledge.md §21.4.
+		// synthetic: row format from https://lotw.arrl.org/lotw-help/developer-query-lotw-users/.
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("K1ABC,2024-02-03,04:05:06\n")), Header: make(http.Header)}, nil
 	})}}
 	if _, err := c.UserActivity(context.Background(), time.Time{}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCertStatusRejectsTrailingXML(t *testing.T) {
-	// synthetic: format from TrustedQSL apps/tqsl.cpp:3408-3423.
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "<root><Status>Unrevoked</Status></root><broken")
-	}))
-	defer s.Close()
-	c := Client{HTTP: s.Client(), BaseURL: s.URL}
-	if _, err := c.CertStatus(context.Background(), big.NewInt(1)); !errors.Is(err, ErrUnexpectedResponse) {
-		t.Fatalf("got %v", err)
-	}
-}
-
-func TestUploadRequestErrorOnlyForTQ5(t *testing.T) {
-	// synthetic: format from TrustedQSL apps/tqsl.cpp:3252,3268-3274.
-	body := "<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing...\nYour certificate request contains error -->"
-	if _, err := parseUploadResponse(body, "file.tq8"); err != nil {
-		t.Fatalf("tq8: %v", err)
 	}
 }
 
@@ -264,7 +247,7 @@ func TestUploadCancelledBeforeReadingInput(t *testing.T) {
 	cancel()
 	reader := &countingReader{}
 	c := Client{HTTP: http.DefaultClient}
-	_, err := c.Upload(ctx, reader, "test.tq8")
+	_, err := c.Upload(ctx, reader, "test.tq8", LogUpload)
 	if !errors.Is(err, context.Canceled) || reader.reads != 0 {
 		t.Fatalf("error %v, reads %d", err, reader.reads)
 	}

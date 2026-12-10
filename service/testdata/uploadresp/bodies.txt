@@ -1,0 +1,118 @@
+# Reply bodies for oracle.c and TestParseResponsesMatchTrustedQSL.
+# Each line is: label TAB prefix [TAB unit TAB count [TAB suffix]]. The body is
+# the prefix, the unit repeated count times, then the suffix. Escapes: \n \r \t \v \f \0 \\ \xNN.
+# Labels beginning up- and req- exercise the upload patterns, cs- the
+# certificate status pattern. Every body is run through every pattern.
+up-accepted-with-message	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. File queued -->
+up-rejected-with-message	<!-- .UPL. rejected -->\n<!-- .UPLMESSAGE. Invalid file -->
+up-rejected-no-message	<!-- .UPL. rejected -->
+up-no-marker	no marker
+up-empty-body	
+up-accepted-no-message	<!-- .UPL. accepted -->
+up-accepted-caps	<!-- .UPL. ACCEPTED -->
+up-accepted-mixed-case	<!-- .UPL. AcCePtEd -->
+up-accepted-padded	<!-- .UPL.   accepted   -->
+up-accepted-tabs	<!-- .UPL.\taccepted\t-->
+up-accepted-newlines	<!-- .UPL.\naccepted\n-->
+up-accepted-vt	<!-- .UPL.\x0baccepted\x0b-->
+up-accepted-ff	<!-- .UPL.\faccepted\f-->
+up-accepted-cr	<!-- .UPL.\raccepted\r-->
+up-status-no-space-after-open	<!--.UPL. accepted -->
+up-status-lowercase-upl	<!-- .upl. accepted -->
+up-status-two-spaces-after-open	<!--  .UPL. accepted -->
+up-status-no-space-before-close	<!-- .UPL. accepted-->
+up-status-no-space-after-dot	<!-- .UPL.accepted -->
+up-status-wildcard-dots	<!-- xUPLx accepted -->
+up-status-hyphen-inside	<!-- .UPL. accept-ed -->
+up-status-hyphen-leading	<!-- .UPL. -accepted -->
+up-status-empty	<!-- .UPL. -->
+up-status-empty-no-space	<!-- .UPL.-->
+up-status-two-words	<!-- .UPL. not accepted -->
+up-message-only	<!-- .UPLMESSAGE. File queued -->
+up-message-only-accepted-text	<!-- .UPLMESSAGE. accepted -->
+up-message-before-status	<!-- .UPLMESSAGE. hello -->\n<!-- .UPL. accepted -->
+up-status-before-message	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. hello -->
+up-message-empty	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. -->
+up-message-empty-no-space	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE.-->
+up-message-padded	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE.   padded   -->
+up-message-multiline-indented	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. line1\n    line2\n  line3 -->
+up-message-tab-indented	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. line1\n\tline2\n \tline3 -->
+up-message-blank-lines	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE.\n\n  text\n\n  more\n\n-->
+up-message-crlf	<!-- .UPL. accepted -->\r\n<!-- .UPLMESSAGE. line1\r\n    line2\r\n -->\r\n
+up-message-greedy-two-comments	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. hello -->\n<p>x</p>\n<!-- footer -->
+up-message-inner-arrows	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. a --> b --> c -->
+up-message-hyphens	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. a-b--c -->
+up-message-trailing-after	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. hello -->\nignored text
+up-message-unterminated	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. hello
+up-two-status-comments	<!-- .UPL. rejected -->\n<!-- .UPL. accepted -->
+up-two-message-comments	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. one -->\n<!-- .UPLMESSAGE. two -->
+req-two-lines	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing...\nYour certificate request contains error -->
+req-lines-between	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing\nmore\nYour certificate request contains error -->
+req-second-line-indented	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing x\n  Your certificate request contains error -->
+req-same-line	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing Your certificate request contains error -->
+req-error-before-started	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Your certificate request contains error\nStarted processing -->
+req-crlf	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing\r\nYour certificate request contains error -->
+req-blank-line-between	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing\n\nYour certificate request contains error -->
+req-text-around	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Log line\nStarted processing request\n   Your certificate request contains error: bad callsign\nmore -->
+req-only-error-phrase	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Your certificate request contains error -->
+req-only-started-phrase	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing\n -->
+req-ok	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Your certificate request has been received -->
+req-rejected-with-error	<!-- .UPL. rejected -->\n<!-- .UPLMESSAGE. Started processing\nYour certificate request contains error -->
+nonascii-message-latin1	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. caf\xe9 -->
+nonascii-message-utf8	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. caf\xc3\xa9 -->
+nonascii-status-nbsp	<!-- .UPL. accepted\xa0-->
+nonascii-status-nel	<!-- .UPL. accepted\x85-->
+nonascii-status-letter	<!-- .UPL. accept\xe9d -->
+nonascii-before-marker	\xff<!-- .UPL. accepted -->
+nonascii-message-nbsp-edges	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE.\xa0text\xa0-->
+nonascii-cert-phrase	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. Started processing\nYour certificate request contains error \xe9 -->
+nonascii-dots-utf8-two-byte	<!-- \xc3\xa9UPL\xc3\xa9 accepted -->
+nonascii-dots-utf8-three-byte	<!-- \xe2\x82\xacUPL. accepted -->
+nonascii-dots-single-bytes	<!-- \xffUPL\xff accepted -->
+nonascii-message-dots-utf8	<!-- .UPL. accepted -->\n<!-- \xc3\xa9UPLMESSAGE\xc3\xa9 hi -->
+nul-between-markers	<!-- .UPL. rejected -->\0<!-- .UPL. accepted -->
+nul-after-marker	<!-- .UPL. accepted -->\0<!-- .UPLMESSAGE. hi -->
+nul-before-marker	x\0<!-- .UPL. accepted -->
+nul-in-message	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. a\0b -->
+cs-plain	<root><Status>Unrevoked</Status></root>
+cs-padded	<Status> Unrevoked </Status>
+cs-no-wrapper	<Status>Unrevoked</Status>
+cs-junk-around	junk <Status>Unrevoked</Status> junk
+cs-iso-8859-1-declaration	<?xml version="1.0" encoding="ISO-8859-1"?>\n<root><Status>Unrevoked</Status></root>
+cs-trailing-element	<root><Status>Unrevoked</Status></root><x/>
+cs-trailing-broken-xml	<root><Status>Unrevoked</Status></root><broken
+cs-sibling-elements	<root><Status>Unrevoked</Status><Other>a</Other></root>
+cs-two-last-wins	<root><Status>Expired</Status><Status>Unrevoked</Status></root>
+cs-two-last-unknown	<root><Status>Unrevoked</Status><Status>new</Status></root>
+cs-duplicate-last-wins	<root><Status>Unrevoked</Status><Status>Expired</Status></root>
+cs-duplicate-same	<root><Status>Unrevoked</Status><Status>Unrevoked</Status></root>
+cs-last-unterminated	<Status>Unrevoked</Status><Status>Expired
+cs-nested-open	<Status>Expired<Status>Unrevoked</Status>
+cs-extra-close	<Status>Unrevoked</Status>x</Status>
+cs-close-before-open	</Status><Status>Unrevoked
+cs-superceded	<root><Status>Superceded</Status></root>
+cs-expired	<root><Status>Expired</Status></root>
+cs-bad-serial	<root><Status>Bad serial</Status></root>
+cs-bad-serial-two-spaces	<root><Status>Bad  serial</Status></root>
+cs-superseded-spelling	<root><Status>Superseded</Status></root>
+cs-lowercase-value	<root><Status>unrevoked</Status></root>
+cs-unknown-value	<root><Status>new</Status></root>
+cs-empty-value	<root><Status></Status></root>
+cs-newlines-inside	<root><Status>\nUnrevoked\n</Status></root>
+cs-tabs-inside	<root><Status>\tUnrevoked\t</Status></root>
+cs-vt-inside	<root><Status>\x0bUnrevoked\x0b</Status></root>
+cs-lowercase-tag	<root><status>Unrevoked</status></root>
+cs-tag-with-attribute	<root><Status id="1">Unrevoked</Status></root>
+cs-unclosed	<root><Status>Expired
+cs-empty-body	
+cs-nbsp-inside	<root><Status>Unrevoked\xa0</Status></root>
+cs-nonascii-value	<root><Status>Unrevok\xe9d</Status></root>
+cs-nul-after-tag	<root><Status>Unrevoked</Status>\0</root>
+cs-nul-inside-value	<root><Status>Unrev\0oked</Status></root>
+big-marker-at-end		0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ\n	16000	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. done -->\n<Status>Unrevoked</Status>
+big-no-marker		0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ\n	16000
+big-open-message-comments		<!-- .UPLMESSAGE. 	50000
+big-message-then-open-comments	<!-- .UPL. accepted -->\n<!-- .UPLMESSAGE. done -->\n	<!-- .UPLMESSAGE. 	50000
+big-open-status-comments		<!-- .UPL. 	80000	accepted -->
+big-status-then-open-tags	<Status>Unrevoked</Status>	<Status>	100000
+big-close-then-open-tags	</Status>	<Status>	100000

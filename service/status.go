@@ -1,10 +1,7 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -13,18 +10,35 @@ import (
 	"strings"
 )
 
-// CertStatus is the service's status for a certificate.
+// CertStatus is the service's status for a certificate. The zero value means
+// unknown and is never returned with a nil error, so a caller that tests for
+// Unrevoked cannot mistake a failed lookup for a good certificate.
 type CertStatus int
 
-// Certificate statuses returned by the service.
+// Certificate statuses returned by the service, spelled as the service spells
+// them (apps/tqsl.cpp:3408-3418).
 const (
-	Unrevoked CertStatus = iota
+	// Unrevoked means the certificate is current.
+	Unrevoked CertStatus = iota + 1
+	// Superseded means a newer certificate exists for the callsign. The
+	// service writes "Superceded".
 	Superseded
+	// Expired means the certificate has expired.
 	Expired
+	// BadSerial means the service does not know the serial number.
 	BadSerial
 )
 
-// CertStatus looks up a certificate by its decimal serial number.
+// CertStatus looks up a certificate by its decimal serial number. An HTTP
+// status of 400 or above is an error wrapping ErrUnexpectedResponse, as
+// TrustedQSL's CURLOPT_FAILONERROR makes libcurl fail (apps/tqsl.cpp:3952); a
+// lower final status, a redirect the client did not follow included, has its
+// body read. A status word other than the four known ones is an error wrapping
+// ErrUnexpectedResponse; TrustedQSL's caller treats it as "can't tell" and goes
+// on (apps/tqsl.cpp:3421-3422). A reply over 1 MiB is also an error wrapping
+// ErrUnexpectedResponse. TrustedQSL sets no limit; the bound is go-gabbi's, so
+// that a server cannot make it hold an unbounded reply. Every error returns the
+// zero CertStatus.
 func (c *Client) CertStatus(ctx context.Context, serial *big.Int) (CertStatus, error) {
 	if c == nil || c.HTTP == nil {
 		return 0, ErrNoClient
@@ -41,7 +55,7 @@ func (c *Client) CertStatus(ctx context.Context, serial *big.Int) (CertStatus, e
 		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode >= 400 {
 		return 0, ErrUnexpectedResponse
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
@@ -54,36 +68,27 @@ func (c *Client) CertStatus(ctx context.Context, serial *big.Int) (CertStatus, e
 	return parseCertStatus(b)
 }
 
+// parseCertStatus reads the status the way apps/tqsl.cpp:3961-3966 does, with
+// the pattern ".*<Status>(.*)</Status>.*" of apps/tqsl_prefs.h:81 and a dot
+// that matches a newline: no XML parsing. The reply ends at its first NUL byte.
+// The text runs from the last "<Status>" that has a "</Status>" after it to the
+// last "</Status>", and is trimmed. A word other than the four known ones is an
+// error, so that a caller cannot take a word go-gabbi does not know for a good
+// certificate; TrustedQSL's caller treats it as "can't tell" and goes on
+// (apps/tqsl.cpp:3421-3422). PCRE2 gives up on some very long replies and
+// TrustedQSL then reports "Unknown", where this reads the status.
 func parseCertStatus(b []byte) (CertStatus, error) {
-	var result struct {
-		Status []string `xml:"Status"`
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(b))
-	if decoder.Decode(&result) != nil {
+	const open, closing = "<Status>", "</Status>"
+	s := cutAtNUL(string(b))
+	end := strings.LastIndex(s, closing)
+	if end < 0 {
 		return 0, ErrUnexpectedResponse
 	}
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return 0, ErrUnexpectedResponse
-		}
-		switch t := token.(type) {
-		case xml.Comment, xml.ProcInst:
-		case xml.CharData:
-			if strings.TrimSpace(string(t)) != "" {
-				return 0, ErrUnexpectedResponse
-			}
-		default:
-			return 0, ErrUnexpectedResponse
-		}
-	}
-	if len(result.Status) != 1 {
+	start := strings.LastIndex(s[:end], open)
+	if start < 0 {
 		return 0, ErrUnexpectedResponse
 	}
-	switch result.Status[0] {
+	switch strings.Trim(s[start+len(open):end], tqslSpace) {
 	case "Unrevoked":
 		return Unrevoked, nil
 	case "Superceded":
