@@ -25,10 +25,19 @@ const (
 )
 
 // maxConfigSize caps the decompressed configuration and .tq6 input. The real
-// config file is about 480 KB.
-const maxConfigSize = 16 << 20
+// config file is about 480 KB. TrustedQSL has no cap; this limits the memory
+// hostile input can use.
+const maxConfigSize = 4 << 20
 
-var errConfigTooLarge = errors.New("input exceeds 16 MiB")
+// maxXMLDepth is the deepest element nesting ParseConfig and ParseTQ6 accept,
+// counting the root element as 1. TrustedQSL has no limit; the real
+// configurations are at most 6 deep.
+const maxXMLDepth = 32
+
+var (
+	errConfigTooLarge = errors.New("input exceeds 4 MiB")
+	errXMLTooDeep     = fmt.Errorf("elements nested more than %d deep", maxXMLDepth)
+)
 
 // Config is a parsed TrustedQSL configuration: the bands, modes, ADIF mode
 // map, propagation modes, satellites, DXCC entities, station location fields
@@ -74,13 +83,11 @@ type band struct {
 	low, high      int
 }
 
-// zone is one ITU:CQ pair from a zonemap attribute.
-type zone struct{ itu, cq int }
-
 // enumItem is one <enum> of a location field.
 type enumItem struct {
 	value, label, area string
-	zonemap            []zone
+	// zonemap is the raw attribute, read by inZoneMap when a zone check runs.
+	zonemap string
 }
 
 // locField is one <field> of <locfields>.
@@ -93,8 +100,10 @@ type locField struct {
 	// flags bits (location.h:15-17): 1 UPPER, 2 MUSTSEL, 4 SELNXT.
 	flags        int
 	lower, upper int
-	// enums groups the enumerations by their dependency attribute. Enums
-	// with no dependency use the "" key.
+	// enums groups the enumerations by the value of the field dependsOn
+	// names, as update_page selects them (location.cpp:1965-2044). A field
+	// without dependsOn keeps the items of its first <enums> element under
+	// the "" key.
 	enums map[string][]enumItem
 }
 
@@ -113,7 +122,8 @@ type entity struct {
 	// valid and invalid are the raw attribute values, "" when absent.
 	// TrustedQSL treats a missing valid date as 1945-11-15.
 	valid, invalid string
-	zonemap        []zone
+	// zonemap is the raw attribute, read by inZoneMap when a zone check runs.
+	zonemap string
 }
 
 // ParseConfig reads a TrustedQSL configuration. It accepts config.tq6 as
@@ -124,9 +134,15 @@ type entity struct {
 // A configuration older than [MinConfigMajor].[MinConfigMinor] returns an
 // error wrapping [ErrConfigOutdated]. Any other problem, including a missing
 // section the signing path needs, wraps [ErrConfig]. Input that decompresses
-// to more than 16 MiB is rejected.
+// to more than 4 MiB, or that nests elements more than 32 deep, is rejected.
+//
 // Version attributes accept a decimal prefix like TrustedQSL's strtol; unlike
 // TrustedQSL, missing attributes, values without digits and overflows are errors.
+//
+// Like TrustedQSL, ParseConfig reads the zonemap attributes only when a zone
+// check runs, and checks the fields of the location pages only when a station
+// is validated, so a fault there does not stop the configuration from loading.
+// [Config.ValidateStation] reports a page that names an undefined field.
 //
 // The library embeds no configuration and downloads nothing. Fetching and
 // storing it is the caller's job:
@@ -152,7 +168,7 @@ func ParseConfig(r io.Reader) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	d := xml.NewDecoder(src)
+	d := newXMLDecoder(src)
 	cfg, err := decodeRoot(d)
 	if err != nil {
 		return nil, err
@@ -214,6 +230,39 @@ func (c *capReader) Read(p []byte) (int, error) {
 		return 0, errConfigTooLarge
 	}
 	return n, err
+}
+
+// depthReader is the token source of the decoder newXMLDecoder returns. It
+// takes Token, not RawToken, from the decoder that reads the bytes, so syntax
+// errors keep their line numbers; the outer decoder only sees the tokens.
+type depthReader struct {
+	in    *xml.Decoder
+	depth int
+	err   error
+}
+
+func (r *depthReader) Token() (xml.Token, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	tok, err := r.in.Token()
+	switch tok.(type) {
+	case xml.StartElement:
+		if r.depth++; r.depth > maxXMLDepth {
+			r.err = errXMLTooDeep
+			return nil, r.err
+		}
+	case xml.EndElement:
+		r.depth--
+	}
+	return tok, err
+}
+
+// newXMLDecoder returns a decoder over r that fails with errXMLTooDeep when
+// elements nest more than maxXMLDepth deep. DecodeElement and Skip read
+// through the same token source, so they are counted too.
+func newXMLDecoder(r io.Reader) *xml.Decoder {
+	return xml.NewTokenDecoder(&depthReader{in: xml.NewDecoder(r)})
 }
 
 // configErr wraps a read or XML error in ErrConfig.
@@ -342,7 +391,8 @@ type (
 			Upper     string  `xml:"upper,attr"`
 			DependsOn string  `xml:"dependsOn,attr"`
 			Enums     []struct {
-				Dependency string `xml:"dependency,attr"`
+				// A pointer tells a missing attribute from an empty one.
+				Dependency *string `xml:"dependency,attr"`
 				Items      []struct {
 					Value   string `xml:"value,attr"`
 					Zonemap string `xml:"zonemap,attr"`
@@ -493,13 +543,11 @@ func decodeConfig(d *xml.Decoder, start xml.StartElement) (*Config, error) {
 	for _, sat := range s.satellites.Satellites {
 		cfg.satellites[sat.Name] = true
 	}
-	if cfg.entities, err = buildDXCC(s.dxcc); err != nil {
-		return nil, err
-	}
+	cfg.entities = buildDXCC(s.dxcc)
 	if cfg.fields, err = buildFields(s.locFields); err != nil {
 		return nil, err
 	}
-	if cfg.locPages, err = buildPages(s.locPages, cfg.fields); err != nil {
+	if cfg.locPages, err = buildPages(s.locPages); err != nil {
 		return nil, err
 	}
 	if s.providers != nil && len(s.providers.Providers) > 0 {
@@ -574,8 +622,8 @@ func buildSigspec(x *xmlSigspecs) (Sigspec, error) {
 }
 
 // specFields converts a tCONTACT or tSTATION child list. TrustedQSL keeps
-// child elements in a std::multimap keyed by name (xml.h:31,
-// xml.cpp:156-158), so it walks them in name order; equal names keep document
+// child elements in a std::multimap keyed by name (xml.h:31, insertion at
+// xml.h:157), so it walks them in name order; equal names keep document
 // order. A field is required when strtol(required) is non-zero.
 func specFields(x []xmlSpecField) []SpecField {
 	out := make([]SpecField, len(x))
@@ -662,51 +710,112 @@ func buildAdifMap(x *xmlAdifMap) map[string]string {
 }
 
 // buildDXCC follows init_dxcc (location.cpp:891-943). Entities without an
-// arrlId are ignored; a later duplicate replaces an earlier one.
-func buildDXCC(x *xmlDXCC) (map[int]entity, error) {
+// arrlId are ignored; a later duplicate replaces an earlier one. Zonemaps are
+// kept as written: TrustedQSL parses them only when a zone check runs.
+func buildDXCC(x *xmlDXCC) map[int]entity {
 	m := make(map[int]entity, len(x.Entities))
 	for _, e := range x.Entities {
 		if e.ArrlID == nil {
 			continue
 		}
 		id := strtol(*e.ArrlID)
-		zm, err := parseZonemap(e.Zonemap)
-		if err != nil {
-			return nil, invalid("dxcc entity %d: %v", id, err)
-		}
 		m[id] = entity{
 			arrlID:  id,
 			name:    e.Name,
 			deleted: e.Deleted == "1",
 			valid:   e.Valid,
 			invalid: e.Invalid,
-			zonemap: zm,
+			zonemap: e.Zonemap,
 		}
 	}
-	return m, nil
+	return m
 }
 
-// parseZonemap parses a comma list of ITU:CQ pairs (location.cpp:1700). An
-// empty map gives nil.
-func parseZonemap(s string) ([]zone, error) {
-	if s == "" {
-		return nil, nil
-	}
-	parts := strings.Split(s, ",")
-	out := make([]zone, 0, len(parts))
-	for _, p := range parts {
-		itu, cq, ok := strings.Cut(p, ":")
-		i, err1 := strconv.Atoi(itu)
-		c, err2 := strconv.Atoi(cq)
-		if !ok || err1 != nil || err2 != nil {
-			return nil, fmt.Errorf("bad zonemap entry %q", p)
+// zonePair is the ITU and CQ values inMap holds after one zonemap part. A
+// value that no part has assigned yet is unset (ituSet or cqSet false).
+type zonePair struct {
+	itu, cq       int
+	ituSet, cqSet bool
+}
+
+// scanZonemap reads a zonemap the way inMap does (location.cpp:1696-1700,
+// 1713). strtok_r splits it on commas and skips empty parts, and each part
+// goes through sscanf("%d:%d"), whose return value is not checked. A value the
+// scan does not reach keeps what the previous part left, so a part like "9"
+// leaves the CQ value of the part before it. The result has one entry per
+// non-empty part, holding the values after that part.
+//
+// TrustedQSL declares both values without initializing them
+// (location.cpp:1688), so a first part that assigns neither, or only one, makes
+// it read an uninitialized variable. Here that value is unset and equals no
+// zone, which is this package's choice. C leaves an out-of-range %d conversion
+// undefined; this follows glibc with a 64-bit long, which truncates the long to
+// an int, and a platform with a 32-bit long gives a different result.
+func scanZonemap(zm string) []zonePair {
+	var out []zonePair
+	var cur zonePair
+	for part := range strings.SplitSeq(zm, ",") {
+		if part == "" {
+			continue
 		}
-		out = append(out, zone{itu: i, cq: c})
+		if n, rest, ok := scanInt(part); ok {
+			cur.itu, cur.ituSet = n, true
+			if strings.HasPrefix(rest, ":") {
+				if n, _, ok := scanInt(rest[1:]); ok {
+					cur.cq, cur.cqSet = n, true
+				}
+			}
+		}
+		out = append(out, cur)
 	}
-	return out, nil
+	return out
 }
 
-// buildFields follows init_loc_maps (location.cpp:1662-1677).
+// scanInt reads one "%d" conversion of sscanf: it skips C white space, takes
+// an optional sign and at least one decimal digit, and returns the number cut
+// to 32 bits and the text after it. ok is false when there are no digits. A
+// number outside the range of a 64-bit long saturates first, as strtol does.
+// What C does with an out-of-range %d is undefined; this is glibc's result
+// with a 64-bit long, and a platform with a 32-bit long gives a different one.
+func scanInt(s string) (n int, rest string, ok bool) {
+	i := 0
+	for i < len(s) && isCSpace(s[i]) {
+		i++
+	}
+	neg := false
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		neg = s[i] == '-'
+		i++
+	}
+	start := i
+	limit := uint64(math.MaxInt64)
+	if neg {
+		limit++
+	}
+	var v uint64
+	for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		d := uint64(s[i] - '0')
+		if v > (limit-d)/10 {
+			v = limit
+			continue
+		}
+		v = v*10 + d
+	}
+	if i == start {
+		return 0, s, false
+	}
+	if neg {
+		v = -v
+	}
+	return int(int32(int64(v))), s[i:], true
+}
+
+// buildFields follows init_loc_maps (location.cpp:1662-1677) and the enum
+// selection of update_page (location.cpp:1965-2044). For a field with
+// dependsOn, every <enums> element that has a dependency attribute is kept
+// under that attribute's value, and one without the attribute is dropped. For
+// a field without dependsOn, only the first <enums> element is kept, under
+// the "" key, whatever its dependency attribute says.
 func buildFields(x *xmlLocFields) (map[string]locField, error) {
 	m := make(map[string]locField, len(x.Fields))
 	for _, f := range x.Fields {
@@ -727,27 +836,33 @@ func buildFields(x *xmlLocFields) (map[string]locField, error) {
 		if len(f.Enums) > 0 {
 			lf.enums = make(map[string][]enumItem, len(f.Enums))
 		}
-		for _, es := range f.Enums {
-			items := lf.enums[es.Dependency]
-			for _, e := range es.Items {
-				zm, err := parseZonemap(e.Zonemap)
-				if err != nil {
-					return nil, invalid("field %s enum %q: %v", lf.id, e.Value, err)
-				}
-				items = append(items, enumItem{value: e.Value, label: e.Label, area: e.Area, zonemap: zm})
+		for i, es := range f.Enums {
+			key := ""
+			switch {
+			case f.DependsOn == "" && i > 0:
+				continue
+			case f.DependsOn != "" && es.Dependency == nil:
+				continue
+			case f.DependsOn != "":
+				key = *es.Dependency
 			}
-			lf.enums[es.Dependency] = items
+			items := lf.enums[key]
+			for _, e := range es.Items {
+				items = append(items, enumItem{value: e.Value, label: e.Label, area: e.Area, zonemap: e.Zonemap})
+			}
+			lf.enums[key] = items
 		}
 		m[lf.id] = lf
 	}
 	return m, nil
 }
 
-// buildPages follows init_loc_maps and make_page (location.cpp:1638-1661,
-// 2163-2205). Pages are keyed by Id, so a later duplicate replaces an
-// earlier one, and they come back sorted by Id. Every pageField must name a
-// defined field.
-func buildPages(x *xmlLocPages, fields map[string]locField) ([]locPage, error) {
+// buildPages follows init_loc_maps (location.cpp:1638-1661). Pages are keyed
+// by Id, so a later duplicate replaces an earlier one, and they come back
+// sorted by Id. The pageField names are not checked here: TrustedQSL does
+// that when it creates a station location (make_page, location.cpp:2187-2193),
+// and so does stationFields.
+func buildPages(x *xmlLocPages) ([]locPage, error) {
 	byID := make(map[int]locPage, len(x.Pages))
 	for _, p := range x.Pages {
 		if p.ID == nil || strtol(*p.ID) < 1 {
@@ -761,9 +876,6 @@ func buildPages(x *xmlLocPages, fields map[string]locField) ([]locPage, error) {
 			fields:     make([]string, len(p.Fields)),
 		}
 		for i, f := range p.Fields {
-			if _, ok := fields[f.Text]; f.Text == "" || !ok {
-				return nil, invalid("page references undefined field. (page %d, field %q)", lp.id, f.Text)
-			}
 			lp.fields[i] = f.Text
 		}
 		byID[lp.id] = lp

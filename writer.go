@@ -205,7 +205,9 @@ func NewWriter(w io.Writer, cfg *Config, id Ident, opt NormalizeOptions) *Writer
 //     in TrustedQSL (tqslconvert.cpp:1210-1236). A FREQ-only first QSO
 //     therefore fails with "Invalid BAND ()", and later ones are inferred.
 //  2. st is validated with [Config.ValidateStation]; the error wraps
-//     [ErrInvalidStation] and its Field names the station field.
+//     [ErrInvalidStation] and its Field names the station field. A
+//     configuration fault found here is returned as it is, as described
+//     below.
 //  3. st.Call must equal the certificate callsign ignoring case, and st.DXCC
 //     its DXCC entity (tqslconvert.cpp:571-599, 1590-1621); otherwise
 //     [ErrCertMismatch].
@@ -218,9 +220,18 @@ func NewWriter(w io.Writer, cfg *Config, id Ident, opt NormalizeOptions) *Writer
 //     [ErrUnsupportedKey].
 //
 // Per-QSO errors are a [*QSOError] with Index -1. A missing certificate or
-// key gives an error wrapping [ErrNoCertificate] or [ErrNoKey]. A nil
-// Writer, configuration or io.Writer gives one wrapping [ErrConfig], and an
-// invalid [Ident] one wrapping [ErrInvalidIdent].
+// key gives an error wrapping [ErrNoCertificate] or [ErrNoKey]. An invalid
+// [Ident] gives one wrapping [ErrInvalidIdent]. A nil Writer, configuration or
+// io.Writer gives one wrapping [ErrConfig].
+//
+// A fault in the configuration found while validating the station also gives
+// an error wrapping [ErrConfig], and WriteQSO returns it as it is, not inside
+// a [*QSOError], because no QSO is to blame. The faults are a location page
+// that names an undefined field, and a list field on a page the station
+// reaches whose range is reversed (location.cpp:2229-2234, 2975-2976,
+// 3233-3237; error texts 2187-2193, 2065-2070). The page fault is checked
+// before the QSO is looked at, so it does not use the first-record slot of
+// step 1; the range fault is found in step 2, after step 1, so it does.
 //
 // When any check fails, nothing is written, so the caller may skip the QSO
 // and go on. When the underlying Write fails, the destination may hold
@@ -302,6 +313,9 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 	if wr.cfg == nil {
 		return pending{}, fmt.Errorf("%w: Writer has no configuration", ErrConfig)
 	}
+	if err := wr.cfg.checkPages(); err != nil {
+		return pending{}, err
+	}
 	if wr.w == nil {
 		return pending{}, fmt.Errorf("%w: Writer has no io.Writer", ErrConfig)
 	}
@@ -329,6 +343,9 @@ func (wr *Writer) prepareQSO(c Credential, st Station, q QSO, original *QSO) (pe
 		}
 	}
 	fields, _, err := wr.cfg.stationFields(st)
+	if errors.Is(err, ErrConfig) {
+		return pending{}, err
+	}
 	if err != nil {
 		qe := &QSOError{Index: -1, Field: "STATION", Err: err}
 		var se *stationError

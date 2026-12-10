@@ -261,12 +261,12 @@ func TestParseTQ6Config(t *testing.T) {
 }
 
 // tq6BombStream is a gzip .tq6 that opens an element and then decompresses
-// to more than 16 MiB of spaces, so only the size cap can stop it.
+// to more than 4 MiB of spaces, so only the size cap can stop it.
 func tq6BombStream(t testing.TB, open string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	buf.WriteString(open)
-	buf.Write(bytes.Repeat([]byte(" "), 17<<20))
+	buf.Write(bytes.Repeat([]byte(" "), 5<<20))
 	return gzipBytes(t, buf.Bytes())
 }
 
@@ -333,8 +333,8 @@ func TestParseTQ6Errors(t *testing.T) {
 	} {
 		t.Run("gzip bomb "+open, func(t *testing.T) {
 			_, err := ParseTQ6(bytes.NewReader(tq6BombStream(t, open)))
-			if !errors.Is(err, errConfigTooLarge) || !strings.Contains(err.Error(), "16 MiB") {
-				t.Errorf("err = %v, want the 16 MiB cap error", err)
+			if !errors.Is(err, errConfigTooLarge) || !strings.Contains(err.Error(), "4 MiB") {
+				t.Errorf("err = %v, want the 4 MiB cap error", err)
 			}
 		})
 	}

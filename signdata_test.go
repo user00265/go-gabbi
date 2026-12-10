@@ -171,7 +171,7 @@ func TestSignDataBlankRequiredContactField(t *testing.T) {
 
 func TestSignDataUnknownContactField(t *testing.T) {
 	// A tCONTACT field tqsl does not know. Sigspec sorts fields by name
-	// (xml.cpp:156-158), so it lands last.
+	// (xml.h:31, 157), so it lands last.
 	x := regexp.MustCompile(`version="2.0">\s*<tCONTACT>`).ReplaceAll(
 		readTestdata(t, "config-11.35.xml"), []byte(`version="2.0"><tCONTACT><ZZZ_UNKNOWN />`))
 	cfg, err := ParseConfig(bytes.NewReader(x))

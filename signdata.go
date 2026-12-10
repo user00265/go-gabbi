@@ -43,11 +43,14 @@ const signDataMax = 241
 // q must already be normalized with [Config.NormalizeQSO]; SignData does not
 // normalize it. A zero q.Time counts as a missing date.
 //
-// An invalid station gives an error wrapping [ErrInvalidStation]. A missing
-// required contact field, or a result longer than the 241 bytes the SIGNDATA
-// field can hold, gives a [*QSOError] with Index -1 wrapping [ErrInvalidQSO].
-// A tCONTACT field TrustedQSL does not know gives an error wrapping
-// [ErrConfig], as does a nil cfg.
+// An invalid station gives an error wrapping [ErrInvalidStation]. A
+// configuration fault found while validating the station gives one wrapping
+// [ErrConfig], as [Config.ValidateStation] describes. A missing required
+// contact field, or a
+// result longer than the 241 bytes the SIGNDATA field can hold, gives a
+// [*QSOError] with Index -1 wrapping [ErrInvalidQSO]. A tCONTACT field
+// TrustedQSL does not know gives an error wrapping [ErrConfig], as does a nil
+// cfg.
 func SignData(cfg *Config, st Station, q QSO) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("%w: nil Config", ErrConfig)
@@ -184,7 +187,9 @@ func QSODetails(cfg *Config, q QSO) string {
 // this function cuts the result at 127 bytes. A valid station can exceed that
 // (a Nebraska station with a long county and park list and every zone set
 // does). An invalid station returns an error wrapping
-// [ErrInvalidStation]; a nil cfg returns an error wrapping [ErrConfig].
+// [ErrInvalidStation]; a configuration fault found while validating the
+// station, as [Config.ValidateStation] describes, or a nil cfg returns an
+// error wrapping [ErrConfig].
 func StationDetails(cfg *Config, st Station) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("%w: nil Config", ErrConfig)

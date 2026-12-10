@@ -1,6 +1,8 @@
 package gabbi
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"reflect"
 	"strings"
@@ -636,5 +638,198 @@ func TestUnselectedStationFieldsErrors(t *testing.T) {
 	var nilCfg *Config
 	if got, err := nilCfg.UnselectedStationFields(usStation()); got != nil || !errors.Is(err, ErrConfig) {
 		t.Errorf("nil Config: %v, %v, want nil and ErrConfig", got, err)
+	}
+}
+
+// TestValidateStationReportsBadPageField: a page naming an undefined field
+// gives TrustedQSL's configuration error from make_page (location.cpp:2187-2193),
+// and the error is the configuration's fault, not the station's.
+// tqsl_initStationLocationCapture calls make_page for every page of the
+// configuration before it sets any value (location.cpp:2229-2240), so the
+// page does not have to be one the station reaches.
+func TestValidateStationReportsBadPageField(t *testing.T) {
+	const locfields = `<locfields>
+<field Id="DXCC" flags="0" intype="2" label="DXCC" len="20" type="C" />
+<field Id="IOTA" flags="0" intype="1" label="IOTA" len="6" type="C" />
+</locfields>`
+	page := func(extra string) string {
+		return `<locpages><page Id="1" follows="0"><pageField>DXCC</pageField><pageField>IOTA</pageField>` + extra + `</page>` +
+			`<page Id="2" follows="1"><pageField>DXCC</pageField></page></locpages>`
+	}
+	reached := func(fields string) string {
+		return `<locpages><page Id="1" follows="0"><pageField>DXCC</pageField></page>` +
+			`<page Id="2" follows="1">` + fields + `</page></locpages>`
+	}
+	unreached := `<locpages><page Id="1" follows="0"><pageField>DXCC</pageField></page>` +
+		`<page Id="9" follows="5"><pageField>NOPE</pageField></page></locpages>`
+	good := Station{Call: "W1AW", DXCC: 291}
+
+	// init_loc_maps accepts a field whose Id is empty (location.cpp:1669-1670),
+	// and make_page still fails an empty pageField (2187).
+	withEmptyID := strings.Replace(locfields, `</locfields>`,
+		`<field Id="" flags="0" intype="1" label="Empty" len="6" type="C" /></locfields>`, 1)
+	withSpaceID := strings.Replace(locfields, `</locfields>`,
+		`<field Id=" " flags="0" intype="1" label="Space" len="6" type="C" /></locfields>`, 1)
+
+	tests := []struct {
+		name   string
+		fields string // locfields, locfields when empty
+		pages  string
+		st     Station
+		want   bool // a configuration error
+	}{
+		{"empty pageField with a field whose Id is empty", withEmptyID, reached(`<pageField></pageField>`), good, true},
+		// getText returns the text as written, so " " is looked up as it is.
+		{"white-space pageField, no such field", locfields, reached(`<pageField> </pageField>`), good, true},
+		{"white-space pageField, field with that Id", withSpaceID, reached(`<pageField> </pageField>`), good, false},
+		{"undefined field on the next page", "", reached(`<pageField>NOPE</pageField>`), good, true},
+		{"empty pageField on the next page", "", reached(`<pageField></pageField>`), good, true},
+		{"undefined field after a defined one", "", reached(`<pageField>DXCC</pageField><pageField>NOPE</pageField>`), good, true},
+		{"undefined field on page 1", "", page(`<pageField>NOPE</pageField>`), good, true},
+		// make_page runs for every page before update_page looks at any
+		// value, so the configuration fault wins over a bad IOTA.
+		{"undefined field after a bad value on the page", "", page(`<pageField>NOPE</pageField>`),
+			Station{Call: "W1AW", DXCC: 291, IOTA: "bad"}, true},
+		{"page the station does not reach", "", unreached, good, true},
+		{"all fields defined", "", page(``), good, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := cmp.Or(tt.fields, locfields)
+			cfg, err := ParseConfig(bytes.NewReader(configWithLocation(t, fields, tt.pages)))
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			_, unsel := cfg.UnselectedStationFields(tt.st)
+			_, details := StationDetails(cfg, tt.st)
+			_, sign := SignData(cfg, tt.st, workedQSO())
+			for name, err := range map[string]error{
+				"ValidateStation": cfg.ValidateStation(tt.st), "UnselectedStationFields": unsel,
+				"StationDetails": details, "SignData": sign,
+			} {
+				if !tt.want {
+					if errors.Is(err, ErrConfig) {
+						t.Errorf("%s: err = %v, want no configuration error", name, err)
+					}
+					continue
+				}
+				if !errors.Is(err, ErrConfig) || errors.Is(err, ErrInvalidStation) ||
+					!strings.Contains(err.Error(), "TQSL Configuration file invalid - page references undefined field.") {
+					t.Errorf("%s: err = %v, want ErrConfig with TrustedQSL's text and not ErrInvalidStation", name, err)
+				}
+			}
+		})
+	}
+}
+
+// TestInZoneMap: inMap (location.cpp:1683-1717) with both zones checked. An
+// empty map matches everything. Each non-empty part is a pair, and a pair
+// matches when each zone equals the pair's value or is 0 (1702). The
+// pairs come from the glibc output in testdata/zonemap, which
+// TestZonemapMatchesGlibc checks scanZonemap against. A pair value that no
+// part has set equals no zone, which is this package's choice for what
+// TrustedQSL reads uninitialized (see scanZonemap), though a zone of 0 still
+// matches it.
+func TestInZoneMap(t *testing.T) {
+	tests := []struct {
+		zonemap string
+		cq, itu int
+		want    bool
+	}{
+		{"", 5, 8, true},
+		{"", 0, 0, true},
+		{"08:05", 5, 8, true},
+		{"08:05", 4, 8, false},
+		{"08:05", 5, 7, false},
+		{"08:05", 0, 8, true},
+		{"08:05", 5, 0, true},
+		{"08:05", 0, 0, true},
+		{"08:05,07:04", 4, 7, true},
+		{"08:05,07:04", 5, 7, false}, // a pair is never mixed with another
+		{"08:05, 07:04", 4, 7, true},
+		{"08:05,", 5, 8, true},
+		{",07:04", 4, 7, true},
+		{"08:05,,07:04", 4, 7, true},
+		{"07:04abc", 4, 7, true},
+		{",", 0, 0, false}, // no part: the loop never runs
+		{",,", 5, 8, false},
+		{"x", 5, 8, false},
+		{"x", 0, 0, true}, // an unset value still equals the zone 0
+		{"x", 0, 8, false},
+		{"8:", 0, 8, true},
+		{"8:", 5, 8, false},
+		{"08:05,x", 5, 8, true}, // x assigns nothing, the pair stays 8:5
+		{"08:05,9", 5, 9, true}, // 9 sets the ITU value, CQ stays 5
+		{"08:05,9", 5, 8, true},
+		{"08:05,9", 4, 9, false},
+		{"1:2,:4,5:", 2, 5, true},
+		{"-8:-5", -5, -8, true},
+		{"4294967297:1", 1, 1, true}, // truncated to 32 bits, as glibc does
+	}
+	for _, tt := range tests {
+		t.Run(tt.zonemap, func(t *testing.T) {
+			if got := inZoneMap(tt.cq, tt.itu, tt.zonemap); got != tt.want {
+				t.Errorf("inZoneMap(cq %d, itu %d, %q) = %v, want %v", tt.cq, tt.itu, tt.zonemap, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestValidateStationRangeOrder: update_page fails a list field whose upper is
+// below its lower with "field range order incorrect." (location.cpp:2065-2070),
+// whatever the station sets. It gets there for a field that is not CALL or
+// DXCC (1807), has no dependsOn (1965-1966, else at 2014), has no <enums>
+// (2022, 2045) and has intype LIST or DDLIST (2047-2048). update_page runs for
+// the page the station is on (callers 2237, 2269, 2331, 2376, 2975, each with
+// loc->page or page 1), so a page the station does not reach is not checked.
+func TestValidateStationRangeOrder(t *testing.T) {
+	const base = `<field Id="CALL" flags="0" intype="2" label="Call Sign" len="20" type="C" />
+<field Id="DXCC" flags="0" intype="2" label="DXCC" len="20" type="C" />`
+	rng := func(attrs, inner string) string {
+		return `<locfields>` + base + `<field Id="RNG" label="Rng" len="2" type="I" ` + attrs + `>` + inner + `</field></locfields>`
+	}
+	const bad = `intype="2" lower="10" upper="5"`
+	const onPage1 = `<locpages><page Id="1" follows="0"><pageField>CALL</pageField><pageField>DXCC</pageField><pageField>RNG</pageField></page></locpages>`
+	const onPage2 = `<locpages><page Id="1" follows="0"><pageField>CALL</pageField><pageField>DXCC</pageField></page>` +
+		`<page Id="2" follows="1"><pageField>RNG</pageField></page></locpages>`
+	const unreached = `<locpages><page Id="1" follows="0"><pageField>CALL</pageField><pageField>DXCC</pageField></page>` +
+		`<page Id="9" follows="5"><pageField>RNG</pageField></page></locpages>`
+	empty := Station{Call: "W1AW", DXCC: 291}
+	set := Station{Call: "W1AW", DXCC: 291, Fields: map[string]string{"RNG": "7"}}
+
+	tests := []struct {
+		name   string
+		fields string
+		pages  string
+		st     Station
+		want   bool // a configuration error
+	}{
+		{"reached, empty value", rng(bad, ""), onPage1, empty, true},
+		{"reached, set value", rng(bad, ""), onPage1, set, true},
+		{"next page, empty value", rng(bad, ""), onPage2, empty, true},
+		{"page not reached", rng(bad, ""), unreached, empty, false},
+		{"with enums", rng(bad, `<enums><enum value="7">7</enum></enums>`), onPage1, set, false},
+		{"upper equals lower", rng(`intype="2" lower="5" upper="5"`, ""), onPage1, empty, false},
+		{"text field", rng(`intype="1" lower="10" upper="5"`, ""), onPage1, empty, false},
+		{"list field with dependsOn", rng(`intype="3" lower="10" upper="5" dependsOn="DXCC"`, ""), onPage1, empty, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseConfig(bytes.NewReader(configWithLocation(t, tt.fields, tt.pages)))
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			err = cfg.ValidateStation(tt.st)
+			if !tt.want {
+				if err != nil {
+					t.Errorf("ValidateStation: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrConfig) || errors.Is(err, ErrInvalidStation) ||
+				!strings.Contains(err.Error(), "TQSL Configuration file invalid - field range order incorrect.") {
+				t.Errorf("ValidateStation = %v, want ErrConfig with TrustedQSL's text and not ErrInvalidStation", err)
+			}
+		})
 	}
 }

@@ -1254,3 +1254,43 @@ func TestIdentRejectsControlAndMarkup(t *testing.T) {
 		t.Errorf("printable ident rejected: %v, %v, %v", s, w, r)
 	}
 }
+
+// TestWriteQSOBadConfig: the configuration fault is returned as it is, not as
+// a per-QSO error (location.cpp:2229-2234, 2187-2193, 2065-2070, 2975-2976).
+// The page fault is found before the QSO is looked at, so the first-record
+// slot is not used; the range fault is found with the station, after
+// normalization, so it is.
+func TestWriteQSOBadConfig(t *testing.T) {
+	cred := newTestCredential(t)
+	for _, fault := range configFaults(t) {
+		t.Run(fault.name, func(t *testing.T) {
+			var out bytes.Buffer
+			wr := NewWriter(&out, fault.cfg, testIdent(), NormalizeOptions{})
+			var first error
+			for i := range 2 {
+				err := wr.WriteQSO(cred, usStation(), writerQSO("W1AW", 1))
+				if !errors.Is(err, ErrConfig) || errors.Is(err, ErrInvalidStation) || !strings.Contains(err.Error(), fault.text) {
+					t.Fatalf("call %d: err = %v, want ErrConfig with %q", i, err, fault.text)
+				}
+				var qe *QSOError
+				if errors.As(err, &qe) {
+					t.Errorf("call %d: err is a QSOError: %v", i, err)
+				}
+				if first == nil {
+					first = err
+				} else if err.Error() != first.Error() {
+					t.Errorf("second call: %v, first %v", err, first)
+				}
+			}
+			if out.Len() != 0 {
+				t.Errorf("wrote %d bytes", out.Len())
+			}
+			if wr.started {
+				t.Error("ident written")
+			}
+			if wantTaken := fault.name == "reversed range"; wr.firstTaken != wantTaken {
+				t.Errorf("firstTaken = %v, want %v", wr.firstTaken, wantTaken)
+			}
+		})
+	}
+}

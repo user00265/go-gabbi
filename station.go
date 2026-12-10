@@ -106,6 +106,18 @@ func stationErr(field, format string, args ...any) error {
 // ValidateStation checks st against the configuration and returns an error
 // wrapping [ErrInvalidStation] that names the offending field.
 //
+// A page of the configuration may name a field the configuration does not
+// define. [ParseConfig] accepts that. TrustedQSL finds out when it creates a
+// station location, which builds every page (location.cpp:2229-2234,
+// 2187-2193), and so does ValidateStation: for any station the error wraps
+// [ErrConfig] and not [ErrInvalidStation], because the fault is in the
+// configuration, and it carries TrustedQSL's text. The same holds for every
+// function that validates a station.
+//
+// A list field with no <enums>, no dependsOn and an upper limit below its
+// lower one fails the same way, for any value or none, when the station is on
+// its page (update_page, location.cpp:2065-2070).
+//
 // Checked here, and not by TrustedQSL's library (tqsllib):
 //
 //   - Call is run through the QSO callsign check. TrustedQSL does not check
@@ -192,7 +204,8 @@ func (c *Config) ValidateStation(st Station) error {
 // nil when there are none.
 //
 // For an invalid station it returns the error [Config.ValidateStation] returns,
-// and for a nil Config an error wrapping [ErrConfig].
+// which wraps [ErrConfig] for a faulty configuration page, and for a nil Config
+// an error wrapping [ErrConfig].
 func (c *Config) UnselectedStationFields(st Station) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("%w: nil Config", ErrConfig)
@@ -228,6 +241,25 @@ func itoaNonZero(n int) string {
 	return strconv.Itoa(n)
 }
 
+// checkPages fails when a location page names an undefined field. TrustedQSL
+// builds every page when it creates or loads a station location, before it
+// sets any value (tqsl_initStationLocationCapture, location.cpp:2229-2234,
+// called by tqsl_getStationLocation, 3233-3237; make_page, 2187-2193), so one
+// bad page fails every station, reached or not. An empty pageField fails
+// whatever fields exist (2187). The error wraps [ErrConfig]. stationFields
+// calls it first, and so does Writer.prepareQSO, ahead of the QSO checks; Sign
+// reaches it through stationFields.
+func (c *Config) checkPages() error {
+	for _, p := range c.pages() {
+		for _, fid := range p.fields {
+			if _, ok := c.locField(fid); fid == "" || !ok {
+				return invalid("page references undefined field. (page %d, field %q)", p.id, fid)
+			}
+		}
+	}
+	return nil
+}
+
 // stationFields validates st and returns its tSTATION fields in
 // configuration page order, with canonical values, leaving out empty values
 // and BADZONE fields. It is the single source for the tSTATION record and
@@ -235,6 +267,9 @@ func itoaNonZero(n int) string {
 // the reached pages that the editor requires and st leaves empty, in page
 // order. When st is invalid it returns the error ValidateStation returns.
 func (c *Config) stationFields(st Station) ([]stationField, []string, error) {
+	if err := c.checkPages(); err != nil {
+		return nil, nil, err
+	}
 	for _, value := range []struct{ field, text string }{
 		{"CALL", st.Call}, {"GRIDSQUARE", st.GridSquare}, {"IOTA", st.IOTA},
 	} {
@@ -282,12 +317,19 @@ func (c *Config) stationFields(st Station) ([]stationField, []string, error) {
 		if !found {
 			break
 		}
+		// update_page runs for the page a station is on, and fails the page
+		// before any value on it is looked at.
+		for _, fid := range pages[i].fields {
+			if f, _ := c.locField(fid); badRange(f) {
+				return nil, nil, invalid("field range order incorrect. (page %d, field %q)", id, fid)
+			}
+		}
 		for _, fid := range pages[i].fields {
 			if onPages[fid] {
 				continue
 			}
 			onPages[fid] = true
-			f, _ := c.locField(fid) // buildPages checked every pageField
+			f, _ := c.locField(fid)
 			if f.intype == intypeBadZone {
 				continue
 			}
@@ -332,6 +374,16 @@ func (c *Config) stationFields(st Station) ([]stationField, []string, error) {
 		return nil, nil, err
 	}
 	return out, unselected, nil
+}
+
+// badRange reports whether update_page fails f with "field range order
+// incorrect." (location.cpp:2065-2070). That needs a field that is not CALL or
+// DXCC (1807), has no dependsOn (1965-1966, else at 2014), has no <enums>
+// (2022, 2045), has intype LIST or DDLIST (2047-2048), and has upper below
+// lower.
+func badRange(f locField) bool {
+	return f.id != "CALL" && f.id != "DXCC" && f.dependsOn == "" && f.enums == nil &&
+		(f.intype == intypeList || f.intype == intypeDDList) && f.upper < f.lower
 }
 
 // nextPage is find_next_page (location.cpp:2340-2362): the first page, by
@@ -534,13 +586,15 @@ func checkZones(st Station, ent entity, onPages map[string]bool, selected map[st
 }
 
 // inZoneMap is inMap (location.cpp:1683-1717) with both zones checked: an
-// empty map matches everything, and a zone of 0 matches any value.
-func inZoneMap(cq, itu int, zm []zone) bool {
-	if len(zm) == 0 {
+// empty map matches everything, a zone of 0 matches any value, and a map with
+// no non-empty part matches nothing. It reads the map with scanZonemap at each
+// call, so a Config holds no parsed form.
+func inZoneMap(cq, itu int, zm string) bool {
+	if zm == "" {
 		return true
 	}
-	for _, z := range zm {
-		if (z.cq == cq || cq == 0) && (z.itu == itu || itu == 0) {
+	for _, p := range scanZonemap(zm) {
+		if ((p.cqSet && p.cq == cq) || cq == 0) && ((p.ituSet && p.itu == itu) || itu == 0) {
 			return true
 		}
 	}

@@ -37,13 +37,14 @@ type TQ6 struct {
 // cannot read; ParseTQ6 returns an error instead, so a damaged file is never
 // half imported. A <tqslconfig> element is parsed as [ParseConfig] parses
 // it, so its errors also wrap [ErrConfig] or [ErrConfigOutdated]. Input that
-// decompresses to more than 16 MiB is rejected.
+// decompresses to more than 4 MiB, or that nests elements more than 32 deep,
+// is rejected.
 func ParseTQ6(r io.Reader) (*TQ6, error) {
 	src, err := openTQSLData(r)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTQ6, err)
 	}
-	d := xml.NewDecoder(src)
+	d := newXMLDecoder(src)
 	if err := tq6Root(d); err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,7 +114,7 @@ func TestParseConfigFormats(t *testing.T) {
 }
 
 func TestParseConfigOutOfOrderSectionsWithProlog(t *testing.T) {
-	// TrustedQSL's XMLElementList indexes children by name (xml.h:31,161-166).
+	// TrustedQSL's XMLElementList indexes children by name (xml.h:31, lookup by name at 168-174).
 	xml := `<?xml version="1.0"?><tqsldata><tqslconfig majorversion="11" minorversion="34">` +
 		`<locpages><page Id="1" follows="0"><pageField>CALL</pageField></page></locpages>` +
 		`<locfields><field Id="CALL" flags="0" intype="2" label="Call Sign" len="20" type="C" /></locfields>` +
@@ -165,6 +166,30 @@ func TestParseConfigEquivalent(t *testing.T) {
 	}
 	if a, b := ids(c34), ids(c35); !slices.Equal(a, b) {
 		t.Errorf("locField ids differ:\n11.34 %v\n11.35 %v", a, b)
+	}
+
+	// testdata/CONFIGS.md: the two files differ only in one satellite and in
+	// element order inside providers and sigspecs, so every table the parser
+	// builds from the other sections is equal.
+	tables := []struct {
+		name string
+		a, b any
+	}{
+		{"bands", c34.bands, c35.bands},
+		{"modes", c34.modes, c35.modes},
+		{"adifMap", c34.adifMap, c35.adifMap},
+		{"propModes", c34.propModes, c35.propModes},
+		{"entities", c34.entities, c35.entities},
+		{"fields (with enums)", c34.fields, c35.fields},
+	}
+	for _, tt := range tables {
+		if !reflect.DeepEqual(tt.a, tt.b) {
+			t.Errorf("%s differ between 11.34 and 11.35", tt.name)
+		}
+	}
+	if len(c34.bands) == 0 || len(c34.modes) == 0 || len(c34.adifMap) == 0 || len(c34.propModes) == 0 ||
+		len(c34.entities) == 0 || len(c34.fields) == 0 {
+		t.Error("a table is empty, so the comparison proves nothing")
 	}
 
 	// knowledge.md §10.1.3: 11.35 adds RS95S (config.xml:7814).
@@ -345,7 +370,7 @@ func TestSigspecDeprecatedQuirk(t *testing.T) {
 
 func TestSigspecFieldOrder(t *testing.T) {
 	// TrustedQSL keeps child elements in a std::multimap keyed by element
-	// name (xml.h:31, xml.cpp:156-158), so make_sign_data and
+	// name (xml.h:31, insertion at xml.h:157), so make_sign_data and
 	// tqsl_getGABBItCONTACTData walk tSTATION and tCONTACT in name order,
 	// not document order. Equal names keep document order.
 	sigspecs := `<sigspec name="LOTW" version="2.0"><tCONTACT><QSO_DATE required="1" /><BAND required="1" /><CALL /></tCONTACT>` +
@@ -799,7 +824,7 @@ func TestLocField(t *testing.T) {
 		t.Fatalf("US_STATE = %+v, %v", f, ok)
 	}
 	if hi := f.enums["110"]; len(hi) != 1 || hi[0].value != "HI" || hi[0].label != "Hawaii" ||
-		!slices.Equal(hi[0].zonemap, []zone{{itu: 61, cq: 31}}) {
+		hi[0].zonemap != "61:31" {
 		t.Errorf("US_STATE enums[110] = %+v", hi)
 	}
 	// config.xml:5899, 6126.
@@ -832,9 +857,10 @@ func TestDXCC(t *testing.T) {
 		e.valid != "1945-11-15 00:00:00" || e.invalid != "" {
 		t.Errorf("dxcc(291) = %+v, %v", e, ok)
 	}
-	wantZones := []zone{{8, 5}, {8, 4}, {7, 4}, {7, 3}, {6, 4}, {6, 3}}
-	if !slices.Equal(e.zonemap, wantZones) {
-		t.Errorf("dxcc(291).zonemap = %v, want %v", e.zonemap, wantZones)
+	// The zonemap is stored as written (config.xml:579).
+	wantZones := "08:05,08:04,07:04,07:03,06:04,06:03"
+	if e.zonemap != wantZones {
+		t.Errorf("dxcc(291).zonemap = %q, want %q", e.zonemap, wantZones)
 	}
 	// config.xml:297.
 	e, ok = cfg.dxcc(2)
@@ -842,7 +868,7 @@ func TestDXCC(t *testing.T) {
 		t.Errorf("dxcc(2) = %+v, %v", e, ok)
 	}
 	// config.xml:295: no zonemap.
-	if e, ok = cfg.dxcc(0); !ok || e.name != "-NONE-" || e.zonemap != nil {
+	if e, ok = cfg.dxcc(0); !ok || e.name != "-NONE-" || e.zonemap != "" {
 		t.Errorf("dxcc(0) = %+v, %v", e, ok)
 	}
 	if _, ok := cfg.dxcc(99999); ok {
@@ -851,7 +877,7 @@ func TestDXCC(t *testing.T) {
 }
 
 // bombStream returns a gzip stream that opens a <tqslconfig> element and then
-// decompresses to more than 16 MiB of spaces. Spaces keep the XML decoder
+// decompresses to more than 4 MiB of spaces. Spaces keep the XML decoder
 // reading, so only the size guard can stop it.
 func bombStream(t testing.TB) []byte {
 	t.Helper()
@@ -864,7 +890,7 @@ func bombStream(t testing.TB) []byte {
 		t.Fatal(err)
 	}
 	chunk := bytes.Repeat([]byte(" "), 1<<20)
-	for range 17 {
+	for range 5 {
 		if _, err := zw.Write(chunk); err != nil {
 			t.Fatal(err)
 		}
@@ -891,9 +917,9 @@ func TestParseConfigErrors(t *testing.T) {
 		{"tqsldata without config", []byte(`<tqsldata><tqslcerts /></tqsldata>`), "no tqslconfig"},
 		{"truncated gzip", tq6[:len(tq6)/2], "unexpected EOF"},
 		{"gzip header only", tq6[:10], "EOF"},
-		{"gzip bomb", bombStream(t), "16 MiB"},
+		{"gzip bomb", bombStream(t), "4 MiB"},
 		{"plain too large", append([]byte(`<tqslconfig majorversion="11" minorversion="35">`),
-			bytes.Repeat([]byte(" "), 16<<20)...), "16 MiB"},
+			bytes.Repeat([]byte(" "), 4<<20)...), "4 MiB"},
 		{"missing sigspecs", dropSection(t, x35, "sigspecs"), "it does not have a sigspecs section"}, // location.cpp:793
 		{"no sigspec", []byte(minimalConfig("")), "it does not have a sigspec section"},              // location.cpp:802
 		{"missing tCONTACT", []byte(minimalConfig(`<sigspec name="LOTW" version="2.0"><tSTATION><CQZ /></tSTATION></sigspec>`)),
@@ -910,10 +936,6 @@ func TestParseConfigErrors(t *testing.T) {
 			"page missing ID"}, // location.cpp:1654
 		{"field missing Id", []byte(strings.Replace(minimalConfig(minimalSigspec), `<field Id="CALL" `, `<field `, 1)),
 			"field missing ID"}, // location.cpp:1672
-		{"undefined pageField", []byte(strings.Replace(minimalConfig(minimalSigspec), `<pageField>CALL</pageField>`, `<pageField>NOPE</pageField>`, 1)),
-			"page references undefined field"}, // location.cpp:2189
-		{"bad dxcc zonemap", []byte(strings.Replace(minimalConfig(minimalSigspec), `zonemap="08:05"`, `zonemap="08-05"`, 1)),
-			"zonemap"},
 	}
 	// TrustedQSL has no message of its own for these sections; the text
 	// follows the sigspecs one (location.cpp:793).
@@ -973,11 +995,20 @@ func FuzzParseConfig(f *testing.F) {
 		cfg.Sigspec()
 		cfg.inferBand("14.074")
 		cfg.mapMode("MFSK", "FT4")
-		for _, p := range cfg.pages() {
-			for _, id := range p.fields {
-				if _, ok := cfg.locField(id); !ok {
-					t.Fatalf("page %d references undefined field %q", p.id, id)
-				}
+		// A page may name an undefined field and a zonemap may be junk, by
+		// design, so validating a station is where those surface, and only as
+		// one of the two station-side errors.
+		ids := slices.Sorted(maps.Keys(cfg.entities))
+		stations := []Station{usStation()}
+		for _, id := range ids[:min(len(ids), 3)] {
+			stations = append(stations, Station{Call: "W1AW", DXCC: id, ITUZ: 7, CQZ: 4})
+		}
+		for _, st := range stations {
+			if err := cfg.ValidateStation(st); err != nil && !errors.Is(err, ErrConfig) && !errors.Is(err, ErrInvalidStation) {
+				t.Fatalf("ValidateStation(DXCC %d): error wraps neither ErrConfig nor ErrInvalidStation: %v", st.DXCC, err)
+			}
+			if _, err := cfg.UnselectedStationFields(st); err != nil && !errors.Is(err, ErrConfig) && !errors.Is(err, ErrInvalidStation) {
+				t.Fatalf("UnselectedStationFields(DXCC %d): unexpected error: %v", st.DXCC, err)
 			}
 		}
 	})
@@ -994,5 +1025,429 @@ func BenchmarkParseConfig(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// setEntityZonemap returns b with the zonemap attribute of DXCC entity id set
+// to zm, adding the attribute when the entity has none.
+func setEntityZonemap(t testing.TB, b []byte, id, zm string) []byte {
+	t.Helper()
+	re := regexp.MustCompile(`(<entity arrlId="` + id + `"[^>]*?)( zonemap="[^"]*")?>`)
+	loc := re.FindSubmatchIndex(b)
+	if loc == nil {
+		t.Fatalf("entity %s not found", id)
+	}
+	out := slices.Clone(b[:loc[3]])
+	out = append(out, ` zonemap="`+zm+`">`...)
+	return append(out, b[loc[1]:]...)
+}
+
+// TestParseConfigAcceptsUnusedBadData: TrustedQSL reads a zonemap only when a
+// zone check runs (inMap, location.cpp:1683-1717) and checks a page's fields
+// only when it creates a station location (make_page, location.cpp:2187-2193,
+// called from 2229-2234; init_loc_maps, 1638-1678, checks Ids only). A fault
+// there must not stop the configuration from loading. A zonemap fault in a
+// part no station uses does not matter later either. A page that names an
+// undefined field fails every station, as in TrustedQSL.
+func TestParseConfigAcceptsUnusedBadData(t *testing.T) {
+	x35 := readTestdata(t, "config-11.35.xml")
+	tests := []struct {
+		name        string
+		data        []byte
+		wantStation bool // a station later gets a configuration error
+	}{
+		{"entity zonemap x", setEntityZonemap(t, x35, "2", "x"), false},
+		{"entity zonemap trailing comma", setEntityZonemap(t, x35, "2", "08:05,"), false},
+		{"entity zonemap space after comma", setEntityZonemap(t, x35, "2", "08:05, 07:04"), false},
+		{"enum zonemap x", replaceOnce(t, x35, `<enum value="HI" zonemap="61:31">`, `<enum value="HI" zonemap="x">`), false},
+		{"unused page names an undefined field", replaceOnce(t, x35, `</locpages>`,
+			`<page Id="900" follows="800"><pageField>NOPE</pageField></page></locpages>`), true},
+		{"unused page with an empty pageField", replaceOnce(t, x35, `</locpages>`,
+			`<page Id="900" follows="800"><pageField></pageField></page></locpages>`), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseConfig(bytes.NewReader(tt.data))
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			// None of the zonemap edits touches what a Texas station uses.
+			err = cfg.ValidateStation(usStation())
+			if tt.wantStation != errors.Is(err, ErrConfig) || (err != nil && !tt.wantStation) {
+				t.Errorf("ValidateStation(usStation) = %v, want a configuration error: %v", err, tt.wantStation)
+			}
+		})
+	}
+}
+
+// TestZonemapParsedAtUse: the zone check reads the stored zonemap with
+// strtok_r and sscanf("%d:%d") (location.cpp:1696-1715), so a map the old
+// strict parser refused still decides.
+func TestZonemapParsedAtUse(t *testing.T) {
+	x35 := readTestdata(t, "config-11.35.xml")
+	tests := []struct {
+		name    string
+		zonemap string
+		wantErr bool
+	}{
+		{"space before a pair", "08:05, 07:04", false},
+		{"trailing comma", "07:04,", false},
+		{"leading comma", ",07:04", false},
+		{"empty part", "08:05,,07:04", false},
+		{"junk after the pair", "07:04abc", false},
+		{"pair absent", "08:05,", true},
+		{"no part at all", ",", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseConfig(bytes.NewReader(setEntityZonemap(t, x35, "291", tt.zonemap)))
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			err = cfg.ValidateStation(usStation()) // ITU 7, CQ 4
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidStation) || !strings.Contains(err.Error(), "Invalid zone selections") {
+					t.Errorf("ValidateStation = %v, want a zone error", err)
+				}
+			} else if err != nil {
+				t.Errorf("ValidateStation: %v", err)
+			}
+		})
+	}
+}
+
+// TestParseConfigLimits: both real configurations are under the cap, the cap
+// is exact, and nesting is limited to maxXMLDepth elements counted from the
+// root. The limits are hardening; TrustedQSL has neither.
+func TestParseConfigLimits(t *testing.T) {
+	for _, name := range testConfigs {
+		t.Run("ParseConfig "+name, func(t *testing.T) {
+			if _, err := ParseConfig(bytes.NewReader(readTestdata(t, name))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("ParseTQ6 config-11.34.tq6", func(t *testing.T) {
+		if _, err := ParseTQ6(bytes.NewReader(readTestdata(t, "config-11.34.tq6"))); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	pad := func(doc string, size int) []byte {
+		if len(doc) > size {
+			t.Fatalf("document is %d bytes, over %d", len(doc), size)
+		}
+		return append([]byte(doc), bytes.Repeat([]byte(" "), size-len(doc))...)
+	}
+	cfgDoc := minimalConfig(minimalSigspec)
+	tq6Cfg := string(tq6Doc("", cfgDoc))
+	t.Run("size", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			doc  string
+			run  func([]byte) error
+		}{
+			{"ParseConfig", cfgDoc, func(b []byte) error { _, err := ParseConfig(bytes.NewReader(b)); return err }},
+			{"ParseTQ6", tq6Cfg, func(b []byte) error { _, err := ParseTQ6(bytes.NewReader(b)); return err }},
+		} {
+			// Trailing white space after the root is ignored, so the only
+			// thing that changes between the two inputs is the size.
+			for _, gz := range []bool{false, true} {
+				name := tt.name
+				if gz {
+					name += " gzip"
+				}
+				t.Run(name, func(t *testing.T) {
+					enc := func(b []byte) []byte {
+						if gz {
+							return gzipBytes(t, b)
+						}
+						return b
+					}
+					if err := tt.run(enc(pad(tt.doc, maxConfigSize))); err != nil {
+						t.Errorf("exactly %d bytes: %v", maxConfigSize, err)
+					}
+					err := tt.run(enc(pad(tt.doc, maxConfigSize+1)))
+					if !errors.Is(err, errConfigTooLarge) || !strings.Contains(err.Error(), "4 MiB") {
+						t.Errorf("%d bytes: err = %v, want the 4 MiB cap error", maxConfigSize+1, err)
+					}
+				})
+			}
+		}
+	})
+
+	nested := func(n int) string { return strings.Repeat("<a>", n) + strings.Repeat("</a>", n) }
+	// Each case puts n nested elements below a parent that is base elements
+	// deep, counting the root as 1.
+	configCases := []struct {
+		name string
+		base int
+		doc  func(t *testing.T, n int) string
+	}{
+		{"unknown section", 1, func(t *testing.T, n int) string {
+			return string(replaceOnce(t, []byte(cfgDoc), `</tqslconfig>`, nested(n)+`</tqslconfig>`))
+		}},
+		{"inside a decoded section", 2, func(t *testing.T, n int) string {
+			return string(replaceOnce(t, []byte(cfgDoc), `<modes>`, `<modes>`+nested(n)))
+		}},
+		{"inside tqsldata", 2, func(t *testing.T, n int) string {
+			return "<tqsldata>" + string(replaceOnce(t, []byte(cfgDoc), `</tqslconfig>`, nested(n)+`</tqslconfig>`)) + "</tqsldata>"
+		}},
+	}
+	tq6Cases := []struct {
+		name string
+		base int
+		doc  func(t *testing.T, n int) string
+	}{
+		{"inside the config", 2, func(t *testing.T, n int) string {
+			return string(tq6Doc("", string(replaceOnce(t, []byte(cfgDoc), `</tqslconfig>`, nested(n)+`</tqslconfig>`))))
+		}},
+		{"inside a decoded config section", 3, func(t *testing.T, n int) string {
+			return string(tq6Doc("", string(replaceOnce(t, []byte(cfgDoc), `<modes>`, `<modes>`+nested(n)))))
+		}},
+		{"unknown child of tqsldata", 1, func(t *testing.T, n int) string {
+			return "<tqsldata>" + nested(n) + "</tqsldata>"
+		}},
+		{"unknown child of tqslcerts", 2, func(t *testing.T, n int) string {
+			return string(tq6Doc(nested(n), ""))
+		}},
+	}
+	for _, tt := range configCases {
+		t.Run("ParseConfig "+tt.name, func(t *testing.T) {
+			if _, err := ParseConfig(strings.NewReader(tt.doc(t, maxXMLDepth-tt.base))); err != nil {
+				t.Errorf("depth %d: %v", maxXMLDepth, err)
+			}
+			_, err := ParseConfig(strings.NewReader(tt.doc(t, maxXMLDepth+1-tt.base)))
+			if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "32") {
+				t.Errorf("depth %d: err = %v, want ErrConfig naming the limit 32", maxXMLDepth+1, err)
+			}
+		})
+	}
+	for _, tt := range tq6Cases {
+		t.Run("ParseTQ6 "+tt.name, func(t *testing.T) {
+			if _, err := ParseTQ6(strings.NewReader(tt.doc(t, maxXMLDepth-tt.base))); err != nil {
+				t.Errorf("depth %d: %v", maxXMLDepth, err)
+			}
+			_, err := ParseTQ6(strings.NewReader(tt.doc(t, maxXMLDepth+1-tt.base)))
+			if !errors.Is(err, ErrTQ6) || !strings.Contains(err.Error(), "32") {
+				t.Errorf("depth %d: err = %v, want ErrTQ6 naming the limit 32", maxXMLDepth+1, err)
+			}
+		})
+	}
+}
+
+// TestParseConfigSyntaxErrorLines pins the line numbers in syntax errors. The
+// depth limit wraps the decoder, and wrapping it the wrong way reports every
+// error on line 1. The texts are what the parser said before the depth limit
+// existed.
+func TestParseConfigSyntaxErrorLines(t *testing.T) {
+	cfg := "<tqslconfig majorversion=\"11\" minorversion=\"34\">\n<bands>\n<band>20M</band>\n<band>\n</bands>\n</tqslconfig>\n"
+	tests := []struct {
+		name string
+		run  func() error
+		want string
+	}{
+		{"ParseConfig mismatch in a decoded section", func() error { _, err := ParseConfig(strings.NewReader(cfg)); return err },
+			"gabbi: invalid configuration: XML: XML syntax error on line 5: element <band> closed by </bands>"},
+		{"ParseConfig mismatch in a skipped section", func() error {
+			_, err := ParseConfig(strings.NewReader("<tqsldata>\n<tqslconfig majorversion=\"11\" minorversion=\"34\">\n<unknown>\n<a>\n</unknown>\n</tqslconfig></tqsldata>\n"))
+			return err
+		}, "gabbi: invalid configuration: XML: XML syntax error on line 5: element <a> closed by </unknown>"},
+		{"ParseConfig garbage after the root", func() error {
+			_, err := ParseConfig(strings.NewReader(minimalConfig(minimalSigspec) + "\n\n<"))
+			return err
+		}, "gabbi: invalid configuration: XML: XML syntax error on line 13: unexpected EOF"},
+		{"ParseTQ6 garbage after the root", func() error {
+			_, err := ParseTQ6(strings.NewReader("<tqsldata>\n\n<tqslcerts></tqslcerts>\n</tqsldata>\n\n<"))
+			return err
+		}, "gabbi: invalid .tq6 file: XML syntax error on line 6: unexpected EOF"},
+		{"ParseTQ6 mismatch in the certificates", func() error {
+			_, err := ParseTQ6(strings.NewReader("<tqsldata>\n<tqslcerts>\n<rootcert>\n</cacert>\n</tqslcerts></tqsldata>\n"))
+			return err
+		}, "gabbi: invalid .tq6 file: XML syntax error on line 4: element <rootcert> closed by </cacert>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.run(); err == nil || err.Error() != tt.want {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestParseConfigFirstWins: getFirstElement(name) is equal_range(name).first
+// (xml.h:168-174), and the multimap keeps equal keys in insertion order
+// (xml.h:157), so the first of two sections, and the first <tqslconfig> in a
+// <tqsldata>, is the one TrustedQSL reads.
+func TestParseConfigFirstWins(t *testing.T) {
+	t.Run("two bands sections", func(t *testing.T) {
+		doc := replaceOnce(t, []byte(minimalConfig(minimalSigspec)), `</tqslconfig>`,
+			`<bands><band high="7300" low="7000" spectrum="HF">40M</band></bands></tqslconfig>`)
+		cfg, err := ParseConfig(bytes.NewReader(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.band("20M"); !ok {
+			t.Error("band 20M of the first section is missing")
+		}
+		if _, ok := cfg.band("40M"); ok {
+			t.Error("band 40M of the second section was read")
+		}
+	})
+	second := strings.Replace(minimalConfig(minimalSigspec), `minorversion="34"`, `minorversion="36"`, 1)
+	doc := "<tqsldata><tqslcerts></tqslcerts>" + minimalConfig(minimalSigspec) + second + "</tqsldata>"
+	t.Run("two tqslconfig in tqsldata, ParseConfig", func(t *testing.T) {
+		cfg, err := ParseConfig(strings.NewReader(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if major, minor := cfg.Version(); major != 11 || minor != 34 {
+			t.Errorf("Version = %d.%d, want 11.34", major, minor)
+		}
+	})
+	t.Run("two tqslconfig in tqsldata, ParseTQ6", func(t *testing.T) {
+		tq6, err := ParseTQ6(strings.NewReader(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if major, minor := tq6.Config.Version(); major != 11 || minor != 34 {
+			t.Errorf("Version = %d.%d, want 11.34", major, minor)
+		}
+	})
+}
+
+// TestEnumGroupSelection: update_page picks <enums> elements one way for a
+// field with dependsOn and another for one without (location.cpp:1965-2044).
+func TestEnumGroupSelection(t *testing.T) {
+	const locfields = `<locfields>
+<field Id="CALL" flags="0" intype="2" label="Call Sign" len="20" type="C" />
+<field Id="DXCC" flags="0" intype="2" label="DXCC" len="20" type="C" />
+<field Id="D" flags="0" intype="2" label="D" len="20" type="C"><enums><enum value="x">X</enum><enum value="y">Y</enum></enums></field>
+<field Id="A" dependsOn="D" flags="0" intype="2" label="A" len="20" type="C">
+<enums dependency="x"><enum value="A1">A1</enum></enums>
+<enums><enum value="NOATTR">no attribute</enum></enums>
+<enums dependency=""><enum value="EMPTY">empty</enum></enums>
+<enums dependency="x"><enum value="A2">A2</enum></enums>
+</field>
+<field Id="B" flags="0" intype="2" label="B" len="20" type="C">
+<enums dependency="zz"><enum value="B1">B1</enum></enums>
+<enums><enum value="B2">B2</enum></enums>
+</field>
+<field Id="C" flags="0" intype="2" label="C" len="20" type="C">
+<enums><enum value="C1">C1</enum></enums>
+<enums dependency="q"><enum value="C2">C2</enum></enums>
+</field>
+</locfields>`
+	const locpages = `<locpages><page Id="1" follows="0"><pageField>CALL</pageField><pageField>DXCC</pageField><pageField>D</pageField><pageField>A</pageField><pageField>B</pageField><pageField>C</pageField></page></locpages>`
+	doc := configWithLocation(t, locfields, locpages)
+	cfg, err := ParseConfig(bytes.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := func(f locField, dep string) []string {
+		var out []string
+		for _, e := range f.enums[dep] {
+			out = append(out, e.value)
+		}
+		return out
+	}
+	a, _ := cfg.locField("A")
+	if got := values(a, "x"); !slices.Equal(got, []string{"A1", "A2"}) {
+		t.Errorf("A[x] = %v, want [A1 A2]: every group with dependency x, in document order", got)
+	}
+	if got := values(a, ""); !slices.Equal(got, []string{"EMPTY"}) {
+		t.Errorf("A[\"\"] = %v, want [EMPTY]: dependency=\"\" counts, a missing attribute does not", got)
+	}
+	b, _ := cfg.locField("B")
+	if got := values(b, ""); !slices.Equal(got, []string{"B1"}) {
+		t.Errorf("B[\"\"] = %v, want [B1]: only the first <enums>, whatever its dependency", got)
+	}
+	if len(b.enums) != 1 {
+		t.Errorf("B has %d groups, want 1", len(b.enums))
+	}
+	c, _ := cfg.locField("C")
+	if got := values(c, ""); !slices.Equal(got, []string{"C1"}) {
+		t.Errorf("C[\"\"] = %v, want [C1]", got)
+	}
+
+	st := func(a, b, c string) Station {
+		return Station{Call: "W1AW", DXCC: 291, Fields: map[string]string{"D": "x", "A": a, "B": b, "C": c}}
+	}
+	tests := []struct {
+		name string
+		st   Station
+		bad  string // field expected to be rejected, "" for none
+	}{
+		{"first group of dependency x", st("A1", "B1", "C1"), ""},
+		{"second group of dependency x", st("A2", "B1", "C1"), ""},
+		{"group without the attribute", st("NOATTR", "B1", "C1"), "A"},
+		{"group with dependency empty, D is x", st("EMPTY", "B1", "C1"), "A"},
+		{"second enums of a field without dependsOn", st("A1", "B2", "C1"), "B"},
+		{"second enums of C", st("A1", "B1", "C2"), "C"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := cfg.ValidateStation(tt.st)
+			if tt.bad == "" {
+				if err != nil {
+					t.Fatalf("ValidateStation: %v", err)
+				}
+				return
+			}
+			var se *stationError
+			if !errors.As(err, &se) || se.field != tt.bad {
+				t.Errorf("ValidateStation = %v, want a station error for %s", err, tt.bad)
+			}
+		})
+	}
+}
+
+// configWithLocation returns minimalConfig with its <locfields> and
+// <locpages> sections replaced.
+func configWithLocation(t testing.TB, locfields, locpages string) []byte {
+	t.Helper()
+	doc := minimalConfig(minimalSigspec)
+	for _, r := range []struct{ name, body string }{{"locfields", locfields}, {"locpages", locpages}} {
+		re := regexp.MustCompile(`(?s)<` + r.name + `>.*?</` + r.name + `>`)
+		if !re.MatchString(doc) {
+			t.Fatalf("no %s section", r.name)
+		}
+		doc = re.ReplaceAllLiteralString(doc, r.body)
+	}
+	return []byte(doc)
+}
+
+// TestZonemapMatchesGlibc compares scanZonemap with the output of
+// testdata/zonemap/zonemap.c for every map listed there. Each line is the
+// hex of a zonemap, a tab, then the ITU:CQ pair after each part, separated by
+// spaces, with "?" for a value no part has assigned.
+func TestZonemapMatchesGlibc(t *testing.T) {
+	render := func(v int, set bool) string {
+		if !set {
+			return "?"
+		}
+		return strconv.Itoa(v)
+	}
+	n := 0
+	for i, line := range strings.Split(string(readTestdata(t, "zonemap/glibc.txt")), "\n") {
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		hexIn, want, ok := strings.Cut(line, "\t")
+		in, err := hex.DecodeString(hexIn)
+		if !ok || err != nil {
+			t.Fatalf("testdata/zonemap/glibc.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		var got []string
+		for _, p := range scanZonemap(string(in)) {
+			got = append(got, render(p.itu, p.ituSet)+":"+render(p.cq, p.cqSet))
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("scanZonemap(%q) = %q, glibc %q", in, g, want)
+		}
+	}
+	if n == 0 {
+		t.Fatal("testdata/zonemap/glibc.txt has no inputs")
 	}
 }

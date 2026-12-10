@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1248,4 +1249,140 @@ func TestSignDuplicateIgnoresGridCase(t *testing.T) {
 	if want := map[string]string{testKey1: old}; !mapsEqual(store.m, want) {
 		t.Errorf("store = %v, want %v", store.m, want)
 	}
+}
+
+// badPageConfig is the real configuration with an undefined field on page 1.
+func badPageConfig(t *testing.T) *Config {
+	t.Helper()
+	x := replaceOnce(t, readTestdata(t, "config-11.35.xml"), `<page Id="1" follows="0">`,
+		`<page Id="1" follows="0"><pageField>NOPE</pageField>`)
+	cfg, err := ParseConfig(bytes.NewReader(x))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	return cfg
+}
+
+// failStore fails the test when Sign calls it.
+type failStore struct{ t *testing.T }
+
+func (s failStore) Get(context.Context, string) (string, bool, error) {
+	s.t.Error("DupeStore.Get called")
+	return "", false, nil
+}
+func (s failStore) Put(context.Context, string, string) error {
+	s.t.Error("DupeStore.Put called")
+	return nil
+}
+func (s failStore) Delete(context.Context, string) error {
+	s.t.Error("DupeStore.Delete called")
+	return nil
+}
+
+// badRangeConfig is the real configuration with CQZ's range reversed, a
+// fault update_page finds on page 1 (location.cpp:2065-2070).
+func badRangeConfig(t *testing.T) *Config {
+	t.Helper()
+	x := replaceOnce(t, readTestdata(t, "config-11.35.xml"), `lower="1" type="I" upper="40" />`,
+		`lower="40" type="I" upper="1" />`)
+	cfg, err := ParseConfig(bytes.NewReader(x))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	return cfg
+}
+
+// emptyPageFieldConfig is the real configuration with a field whose Id is
+// empty, which init_loc_maps accepts (location.cpp:1669-1670), and an empty
+// pageField on page 1, which make_page fails whatever fields exist (2187).
+func emptyPageFieldConfig(t *testing.T) *Config {
+	t.Helper()
+	x := replaceOnce(t, readTestdata(t, "config-11.35.xml"), `</locfields>`,
+		`<field Id="" flags="0" intype="1" label="Empty" len="6" type="C" /></locfields>`)
+	x = replaceOnce(t, x, `<page Id="1" follows="0">`, `<page Id="1" follows="0"><pageField></pageField>`)
+	cfg, err := ParseConfig(bytes.NewReader(x))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	return cfg
+}
+
+// configFaults are the configuration faults that stop a run before any QSO is
+// read, with the TrustedQSL text each carries.
+func configFaults(t *testing.T) []struct {
+	name string
+	cfg  *Config
+	text string
+} {
+	return []struct {
+		name string
+		cfg  *Config
+		text string
+	}{
+		{"undefined page field", badPageConfig(t), "TQSL Configuration file invalid - page references undefined field."},
+		{"empty pageField, field with empty Id", emptyPageFieldConfig(t), "TQSL Configuration file invalid - page references undefined field."},
+		{"reversed range", badRangeConfig(t), "TQSL Configuration file invalid - field range order incorrect."},
+	}
+}
+
+// TestSignBadConfig: tqsl_load_loc returns the update_page error
+// (location.cpp:2975-2976) and tqsl_getStationLocation builds every page
+// (2229-2234, 3233-3237), so a configuration fault found while validating the
+// station stops Sign before it reads, writes or touches the store, under every
+// Action. An invalid station is not a configuration fault and stays per QSO.
+func TestSignBadConfig(t *testing.T) {
+	cred := newTestCredential(t)
+	for _, fault := range configFaults(t) {
+		for _, tt := range []struct {
+			name string
+			opt  SignOptions
+		}{
+			{"compliant", SignOptions{Action: Compliant}},
+			{"abort", SignOptions{Action: Abort}},
+			{"all", SignOptions{Action: All}},
+			{"restart", SignOptions{Action: All, Restart: true}},
+		} {
+			t.Run(fault.name+"/"+tt.name, func(t *testing.T) {
+				tt.opt.Dupes = failStore{t}
+				var out bytes.Buffer
+				read := false
+				qsos := func(yield func(QSO) bool) { read = true; yield(writerQSO("W1AW", 1)) }
+				rep, err := Sign(context.Background(), &out, fault.cfg, []Credential{cred}, usStation(), qsos, tt.opt)
+				if !errors.Is(err, ErrConfig) || errors.Is(err, ErrNoQSOs) || errors.Is(err, ErrInvalidStation) ||
+					!strings.Contains(err.Error(), fault.text) {
+					t.Errorf("err = %v, want ErrConfig with %q, not ErrNoQSOs", err, fault.text)
+				}
+				var qe *QSOError
+				if errors.As(err, &qe) {
+					t.Errorf("err is a QSOError: %v", err)
+				}
+				if out.Len() != 0 {
+					t.Errorf("wrote %d bytes: %q", out.Len(), out.String())
+				}
+				if read {
+					t.Error("Sign read the QSOs")
+				}
+				if !reflect.DeepEqual(rep, Report{}) {
+					t.Errorf("report = %+v, want zero", rep)
+				}
+			})
+		}
+	}
+
+	t.Run("invalid station stays per QSO", func(t *testing.T) {
+		st := usStation()
+		st.GridSquare = "ZZ99"
+		var out bytes.Buffer
+		rep, err := Sign(context.Background(), &out, loadTestConfig(t, "config-11.35.xml"), []Credential{cred}, st,
+			slices.Values([]QSO{writerQSO("W1AW", 1)}), SignOptions{Action: Compliant})
+		if !errors.Is(err, ErrNoQSOs) || errors.Is(err, ErrConfig) {
+			t.Errorf("err = %v, want ErrNoQSOs", err)
+		}
+		if len(rep.Results) != 1 || rep.Results[0].Outcome != Failed || !errors.Is(rep.Results[0].Err, ErrInvalidStation) {
+			t.Errorf("results = %+v, want one Failed result wrapping ErrInvalidStation", rep.Results)
+		}
+		if !strings.Contains(out.String(), "TQSL_IDENT") {
+			t.Errorf("ident not written: %q", out.String())
+		}
+	})
 }

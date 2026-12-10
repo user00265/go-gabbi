@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -225,7 +226,8 @@ type Report struct {
 //	8     abort stopped on a bad QSO      *QSOError wrapping ErrInvalidQSO, ErrCertMismatch,
 //	                                      ErrDateRange, ErrInvalidStation, ...
 //	15    bad passphrase                  ErrPassword (from LoadPKCS12, before Sign)
-//	4, 5  failure outside per-QSO checks  ErrConfig (nil or bad configuration or writer),
+//	4, 5  failure outside per-QSO checks  ErrConfig (nil or bad configuration or writer,
+//	                                      or a fault found while validating the station),
 //	                                      ErrInvalidIdent, ErrInvalidDate (filter dates),
 //	                                      or a bad credential: ErrNoCertificate, ErrNoKey,
 //	                                      ErrUnsupportedKey, ErrCertMismatch (key not the
@@ -233,6 +235,19 @@ type Report struct {
 //	4     no certificate for the station  reported per QSO; see below
 //	6, 7  file I/O                        the caller's writer or store error, wrapped
 //	1     cancelled                       ctx.Err(), such as context.Canceled
+//
+// A fault in the configuration found while validating the station is not a
+// fault of any one QSO, so it stops the run. The faults are a location page
+// that names an undefined field, and a list field on a page the station
+// reaches whose range is reversed. TrustedQSL builds every page when it loads
+// the station location and fails the load on the other fault
+// (location.cpp:2229-2234, 2975-2976, 3233-3237; error texts 2187-2193,
+// 2065-2070). The location is loaded at apps/tqsl.cpp:6615 (-l) or 6875-6890
+// (no -l), and the log is opened later, at 2286-2290. Sign likewise returns
+// an error wrapping [ErrConfig] before it reads a QSO, under every Action and
+// on a restart pass: the Report is zero, nothing is written to w, and the
+// DupeStore is not called. An invalid station is not such a fault and is still
+// reported per QSO.
 //
 // When no certificate that is unexpired and not superseded has the
 // station's callsign and DXCC entity, the TrustedQSL application exits 4
@@ -272,6 +287,9 @@ func Sign(ctx context.Context, w io.Writer, cfg *Config, creds []Credential, st 
 	}
 	if w == nil {
 		return rep, fmt.Errorf("%w: Sign has no io.Writer", ErrConfig)
+	}
+	if _, _, err := cfg.stationFields(st); errors.Is(err, ErrConfig) {
+		return rep, err
 	}
 	if len(creds) == 0 {
 		return rep, fmt.Errorf("%w: Sign has no credentials", ErrNoCertificate)
