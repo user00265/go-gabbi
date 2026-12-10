@@ -1131,11 +1131,9 @@ func TestSignValueCheckBeforeCertLookup(t *testing.T) {
 }
 
 func TestSignModeMappingMatchesTrustedQSLPreamble(t *testing.T) {
-	cfg := loadTestConfig(t, "config-11.35.xml")
 	// Debian TrustedQSL 2.8.7, with this chained mapping and two contacts at
 	// the same station, emits DATA after tCERT/tSTATION and then SSB.
-	cfg.adifMap["CW"] = "SSB"
-	cfg.adifMap["SSB"] = "DATA"
+	cfg := withModeMap(t, loadTestConfig(t, "config-11.35.xml"), map[string]string{"CW": "SSB", "SSB": "DATA"})
 	first, second := writerQSO("W1AW", 1), writerQSO("W1AW", 2)
 	first.Mode, second.Mode = "CW", "CW"
 	var out bytes.Buffer
@@ -1160,10 +1158,7 @@ func TestSignModeMappingMatchesTrustedQSLPreamble(t *testing.T) {
 }
 
 func TestSignModeRemappingRetainsSubmode(t *testing.T) {
-	cfg := loadTestConfig(t, "config-11.35.xml")
-	cfg.adifMap["CW%USB"] = "SSB"
-	cfg.adifMap["SSB%USB"] = "DATA"
-	cfg.adifMap["DATA%USB"] = "DATA"
+	cfg := withModeMap(t, loadTestConfig(t, "config-11.35.xml"), map[string]string{"CW%USB": "SSB", "SSB%USB": "DATA", "DATA%USB": "DATA"})
 	q := writerQSO("W1AW", 1)
 	q.Mode, q.Submode = "CW", "USB"
 	var out bytes.Buffer
@@ -1189,9 +1184,7 @@ func TestSignModeRemappingRetainsSubmode(t *testing.T) {
 // is unchanged (1813-1816). testdata/tq8/*/deferred-station covers the
 // same rule across a certificate switch.
 func TestSignDeferredStationSameCert(t *testing.T) {
-	cfg := loadTestConfig(t, "config-11.35.xml")
-	cfg.adifMap["CW"] = "SSB"
-	cfg.adifMap["SSB"] = "BOGUS"
+	cfg := withModeMap(t, loadTestConfig(t, "config-11.35.xml"), map[string]string{"CW": "SSB", "SSB": "BOGUS"})
 	fa, fb := defaultTestCertFields(), defaultTestCertFields()
 	fa.QSONotBefore, fa.QSONotAfter = "2020-01-01", "2025-12-31"
 	fb.QSONotBefore, fb.QSONotAfter = "2026-01-01", "2035-12-31"

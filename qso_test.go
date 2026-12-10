@@ -2,6 +2,7 @@ package gabbi
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,54 @@ func baseQSO() QSO {
 		Band: "20M", // config.xml:165
 		Mode: "CW",  // config.xml:13,7621
 		Time: time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC),
+	}
+}
+
+// TestNormalizeQSOMatchesTrustedQSL normalizes every input QSO of the cases
+// that exercise normalization and compares each field TrustedQSL writes with
+// the matching tCONTACT of the fixture. TrustedQSL signs every QSO of these
+// cases. A field the record leaves out is empty. The first QSO of the run is
+// normalized with FirstRecord, as Sign does.
+func TestNormalizeQSOMatchesTrustedQSL(t *testing.T) {
+	for _, version := range fixtureVersions() {
+		t.Run(version, func(t *testing.T) {
+			for _, name := range []string{"bands", "modes", "sat", "calls"} {
+				t.Run(name, func(t *testing.T) {
+					c := loadTQ8Case(t, name)
+					cfg := loadTestConfig(t, "config-11.35.xml")
+					for n, run := range c.Runs {
+						qsos := readADIFQSOs(t, run.ADIF)
+						want := fixtureOutcomes(readEvents(t, version, name, n+1))
+						if len(want) != len(qsos) {
+							t.Fatalf("run %d: %d QSOs, %d TrustedQSL outcomes", n+1, len(qsos), len(want))
+						}
+						recs := parseGAbbI(t, readTestdata(t, fmt.Sprintf("tq8/%s/%s.%d.gabbi", version, name, n+1)))
+						for i, q := range qsos {
+							if want[i].Outcome != Signed {
+								t.Fatalf("run %d QSO %d: TrustedQSL outcome %v, want Signed", n+1, i, want[i].Outcome)
+							}
+							got, err := cfg.NormalizeQSO(q, NormalizeOptions{FirstRecord: i == 0})
+							if err != nil {
+								t.Errorf("run %d QSO %d (%+v): %v", n+1, i, q, err)
+								continue
+							}
+							rec := recs[want[i].Record]
+							for _, f := range []struct{ field, got string }{
+								{"CALL", got.Call}, {"BAND", got.Band}, {"BAND_RX", got.BandRX},
+								{"FREQ", got.Freq}, {"FREQ_RX", got.FreqRX}, {"MODE", got.Mode},
+								{"PROP_MODE", got.PropMode}, {"SAT_NAME", got.SatName},
+								{"QSO_DATE", got.Time.Format("2006-01-02")},
+								{"QSO_TIME", got.Time.Format("15:04:05Z")},
+							} {
+								if w := fieldVal(rec, f.field); f.got != w {
+									t.Errorf("run %d QSO %d (%+v): %s = %q, TrustedQSL %q", n+1, i, q, f.field, f.got, w)
+								}
+							}
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -71,7 +120,7 @@ func TestNormalizeQSOCallChars(t *testing.T) {
 	}{
 		{"w1aw", "W1AW"},
 		{"W1AW/P", "W1AW/P"},
-		{"1A0KM", "1A0KM"}, // 1A is allowed (tqslconvert.cpp:2253)
+		{"1A0KM", "1A0KM"}, // 1A is allowed (tqslconvert.cpp:2255)
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			q := baseQSO()
@@ -88,17 +137,17 @@ func TestNormalizeQSOCallChars(t *testing.T) {
 	for _, tc := range []struct {
 		in, why string
 	}{
-		{"1B1AA", "1x other than 1A/1M/1S (tqslconvert.cpp:2253)"},
-		{"QA1AA", "starts with Q (tqslconvert.cpp:2248)"},
-		{"0A1AA", "starts with 0 (tqslconvert.cpp:2248)"},
+		{"1B1AA", "1x other than 1A/1M/1S (tqslconvert.cpp:2255)"},
+		{"QA1AA", "starts with Q (tqslconvert.cpp:2250)"},
+		{"0A1AA", "starts with 0 (tqslconvert.cpp:2250)"},
 		{"W1AW/", "trailing / (tqslconvert.cpp:2275-2276)"},
 		{"/W1AW", "leading / (tqslconvert.cpp:2275-2276)"},
 		{"W1//AW", "empty segment (tqslconvert.cpp:2275-2276)"},
-		{"AB", "no digit (tqslconvert.cpp:2242-2243)"},
-		{"WAW", "no digit (tqslconvert.cpp:2242-2243)"},
+		{"AB", "no digit (tqslconvert.cpp:2243-2244)"},
+		{"WAW", "no digit (tqslconvert.cpp:2243-2244)"},
 		{"W1", "shorter than 3 (tqslconvert.cpp:2265-2266)"},
-		{"W1AW#", "bad character (tqslconvert.cpp:2236-2237)"},
-		{"WÄ1AW", "non-ASCII (tqslconvert.cpp:2236-2237)"},
+		{"W1AW#", "bad character (tqslconvert.cpp:2237-2238)"},
+		{"WÄ1AW", "non-ASCII (tqslconvert.cpp:2237-2238)"},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			q := baseQSO()
@@ -316,7 +365,8 @@ func TestNormalizeQSOFreqFix(t *testing.T) {
 // ADIF Number (ADIF 3.1.6, Data Types, Number: "a sequence of one or more
 // Digits representing a decimal number, optionally preceded by a minus sign
 // (ASCII 45) and optionally including a single decimal point (ASCII 46)").
-// This is stricter than tqsl's atof (Ruling AR).
+// This is stricter than tqsl's atof (Ruling AR), except that a value whose
+// atof is 0 is cleared (tqslconvert.cpp:994-995) and never reaches the check.
 func TestNormalizeQSOFreqGrammar(t *testing.T) {
 	cfg := loadTestConfig(t, "config-11.35.xml")
 	// Each value goes in FREQ under BAND 20M, where a FREQ outside 20M is
@@ -337,15 +387,19 @@ func TestNormalizeQSOFreqGrammar(t *testing.T) {
 		{in: "0", wantFreq: "", wantRX: ""},
 		{in: "-0.0", wantFreq: "", wantRX: ""},
 		{in: "", wantFreq: "", wantRX: ""},
-		{in: ".", bad: true},
-		{in: "-", bad: true},
+		{in: ".", wantFreq: "", wantRX: ""},
+		{in: "-", wantFreq: "", wantRX: ""},
+		{in: "abc", wantFreq: "", wantRX: ""},
+		{in: "0e5", wantFreq: "", wantRX: ""},
+		{in: "0x0", wantFreq: "", wantRX: ""},
 		{in: "1e3", bad: true},
+		{in: "1.4e1", bad: true},
+		{in: "14.074MHz", bad: true},
 		{in: "0x1A", bad: true},
 		{in: "inf", bad: true},
 		{in: "14,074", bad: true},
 		{in: "+14.074", bad: true},
 		{in: "14.074abc", bad: true},
-		{in: "abc", bad: true},
 		{in: "14 074", bad: true},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
@@ -372,6 +426,55 @@ func TestNormalizeQSOFreqGrammar(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNormalizeQSOFreqZeroIsCleared: TrustedQSL runs fix_freq on FREQ and
+// FREQ_RX and clears the field when atof of the result is 0, so the QSO goes
+// on with its BAND (tqslconvert.cpp:991-999). Text with a non-zero numeric
+// prefix that is not an ADIF Number would be signed as it is, and go-gabbi
+// rejects it (Ruling AR).
+func TestNormalizeQSOFreqZeroIsCleared(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	for _, in := range []string{".", "abc", "-"} {
+		t.Run("cleared "+in, func(t *testing.T) {
+			q := baseQSO()
+			q.Band, q.BandRX, q.Freq, q.FreqRX = "20M", "20M", in, in
+			got, err := cfg.NormalizeQSO(q, NormalizeOptions{})
+			if err != nil {
+				t.Fatalf("NormalizeQSO: %v", err)
+			}
+			if got.Freq != "" || got.FreqRX != "" || got.Band != "20M" || got.BandRX != "20M" {
+				t.Errorf("Freq, FreqRX, Band, BandRX = %q, %q, %q, %q, want empty, empty, 20M, 20M", got.Freq, got.FreqRX, got.Band, got.BandRX)
+			}
+		})
+	}
+	for _, in := range []string{"+14.074", "14,074", "14.074MHz", "1.4e1"} {
+		t.Run("error "+in, func(t *testing.T) {
+			for _, field := range []string{"FREQ", "FREQ_RX"} {
+				q := baseQSO()
+				q.Band, q.BandRX = "20M", "20M"
+				if field == "FREQ" {
+					q.Freq = in
+				} else {
+					q.FreqRX = in
+				}
+				_, err := cfg.NormalizeQSO(q, NormalizeOptions{})
+				wantQSOError(t, err, field, "Invalid "+field+" ("+in+"): not an ADIF Number")
+			}
+		})
+	}
+	// TrustedQSL counts a present FREQ as a band before it clears it
+	// (tqslconvert.cpp:991-995). A QSO with only such a FREQ is not missing
+	// a band or frequency (1349-1353); it has no band to infer
+	// (1233-1234) and fails the band check (1438-1444).
+	t.Run("no band", func(t *testing.T) {
+		for _, first := range []bool{false, true} {
+			q := baseQSO()
+			q.Band, q.Freq = "", "."
+			_, err := cfg.NormalizeQSO(q, NormalizeOptions{FirstRecord: first})
+			wantQSOError(t, err, "BAND", "Invalid BAND ()")
+		}
+	})
 }
 
 func TestNormalizeQSOMode(t *testing.T) {
@@ -494,7 +597,7 @@ func TestNormalizeQSOTrim(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	// U+00A0 is not a C-locale space, so it stays and the call check
-	// rejects it (tqslconvert.cpp:2236-2237).
+	// rejects it (tqslconvert.cpp:2237-2238).
 	q = baseQSO()
 	q.Call = "\u00a0W1AW"
 	_, err = cfg.NormalizeQSO(q, NormalizeOptions{})
@@ -517,6 +620,129 @@ func TestNormalizeQSODoesNotModifyInput(t *testing.T) {
 	}
 	if q != orig {
 		t.Errorf("input changed: %+v", q)
+	}
+}
+
+// TestNormalizeQSOJunk gives the verdict of NormalizeQSO on junk and
+// borderline QSOs. Each row cites the TrustedQSL lines that decide it. A row
+// whose comment says "differs" is a place where go-gabbi deliberately gives
+// another verdict than TrustedQSL, and the row pins go-gabbi's. Rows covered
+// elsewhere are not repeated: BAND 99M, MODE FOO, a NUL in CALL, a 21-byte
+// FREQ, SAT_NAME Arsene, year 10000 and a mode map entry for VARA.
+func TestNormalizeQSOJunk(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	// An all-blank value goes through TrustedQSL's trim loop
+	// (tqslconvert.cpp:960-968), which reads one byte before the value's
+	// buffer. The blank rows assume it stops there.
+	for _, tc := range []struct {
+		name string
+		edit func(*QSO)
+		opt  NormalizeOptions
+		// want is the expected error as field and detail. When it is empty
+		// the QSO must normalize, and check returns what is wrong with it.
+		field, detail string
+		check         func(QSO) string
+	}{
+		// checkCallSign (tqslconvert.cpp:2234-2281): length under 3 is
+		// rejected at 2265-2266.
+		{name: "call 1A", edit: func(q *QSO) { q.Call = "1A" }, field: "CALL", detail: "Invalid amateur CALL (1A)"},
+		{name: "call A1", edit: func(q *QSO) { q.Call = "A1" }, field: "CALL", detail: "Invalid amateur CALL (A1)"},
+		// A lone 1 holds no letter (tqslconvert.cpp:2239-2241).
+		{name: "call 1", edit: func(q *QSO) { q.Call = "1" }, field: "CALL", detail: "Invalid amateur CALL (1)"},
+		// Characters outside A-Z, 0-9 and '/' (tqslconvert.cpp:2237-2238).
+		// The testdata/tq8 junk case has W1AW-1 too.
+		{name: "call hyphen", edit: func(q *QSO) { q.Call = "W1AW-1" }, field: "CALL", detail: "Invalid amateur CALL (W1AW-1)"},
+		{name: "call inner tab", edit: func(q *QSO) { q.Call = "W1\tAW" }, field: "CALL", detail: "Invalid amateur CALL (W1\tAW)"},
+		{name: "call DEL", edit: func(q *QSO) { q.Call = "W1AW\x7f" }, field: "CALL", detail: "Invalid amateur CALL (W1AW\x7f)"},
+		// The BadCalls preference skips the check (tqslconvert.cpp:1391-1392),
+		// so any other byte is kept.
+		{
+			name: "call 0xff, check skipped", edit: func(q *QSO) { q.Call = "W1AW\xff" }, opt: NormalizeOptions{SkipCallCheck: true},
+			check: func(q QSO) string {
+				if q.Call != "W1AW\xff" {
+					return fmt.Sprintf("Call = %q, want W1AW\\xff", q.Call)
+				}
+				return ""
+			},
+		},
+		{
+			name: "call control byte, check skipped", edit: func(q *QSO) { q.Call = "W1\x01AW" }, opt: NormalizeOptions{SkipCallCheck: true},
+			check: func(q QSO) string {
+				if q.Call != "W1\x01AW" {
+					return fmt.Sprintf("Call = %q, want W1\\x01AW", q.Call)
+				}
+				return ""
+			},
+		},
+		// The ADIF reader counts bytes (adif.cpp:448-459): 11 times a
+		// two-byte letter is 22.
+		{name: "call 22 bytes", edit: func(q *QSO) { q.Call = strings.Repeat("Ä", 11) }, field: "CALL", detail: "ADIF field CALL data length overflow"},
+		// Differs: a blank MODE with a SUBMODE that maps is signed by
+		// TrustedQSL (tqslconvert.cpp:984-987, 1418-1429), as FT4. A QSO
+		// cannot tell blank from absent, which TrustedQSL rejects
+		// (tqslconvert.cpp:1355-1360).
+		{name: "blank mode with submode", edit: func(q *QSO) { q.Mode, q.Submode = " ", "FT4" }, field: "MODE", detail: "Invalid contact - QSO does not specify a mode"},
+		// Differs: TrustedQSL counts a present but blank BAND and FREQ as
+		// set (tqslconvert.cpp:982, 992) and fails the band check with
+		// "Invalid BAND ()" (tqslconvert.cpp:1438-1444). go-gabbi counts
+		// them as unset.
+		{name: "blank band and freq", edit: func(q *QSO) { q.Band, q.Freq = " ", " " }, field: "BAND", detail: "Invalid contact - QSO does not specify a band or frequency"},
+		// tqslconvert.cpp:1477-1483.
+		{name: "sat with blank name", edit: func(q *QSO) { q.PropMode, q.SatName = "SAT", " " }, field: "PROP_MODE", detail: "PROP_MODE = 'SAT' but no SAT_NAME"},
+		// tqslconvert.cpp:1484-1490.
+		{name: "blank prop mode with sat name", edit: func(q *QSO) { q.PropMode, q.SatName = " ", "AO-7" }, field: "SAT_NAME", detail: "SAT_NAME set but PROP_MODE is not 'SAT'"},
+		// Only the exact AO-07 is rewritten (tqslconvert.cpp:1004-1008);
+		// AO-007 is not a satellite (tqslconvert.cpp:1469-1476).
+		{name: "sat AO-007", edit: func(q *QSO) { q.PropMode, q.SatName = "SAT", "AO-007" }, field: "SAT_NAME", detail: "Invalid SAT_NAME (AO-007)"},
+		// tqsl_initDate takes years 1 to 9999 (tqsllib.cpp:988-989).
+		{name: "year 0", edit: func(q *QSO) { q.Time = time.Date(0, 6, 1, 0, 0, 0, 0, time.UTC) }, field: "QSO_DATE", detail: "Invalid date format"},
+		// The converter has no floor or ceiling on the year inside 1 to
+		// 9999 (tqsllib.cpp:988-989).
+		{
+			name: "year 1900", edit: func(q *QSO) { q.Time = time.Date(1900, 6, 1, 12, 0, 0, 0, time.UTC) },
+			check: func(q QSO) string {
+				if q.Time.Year() != 1900 {
+					return fmt.Sprintf("Time = %v, want the year 1900", q.Time)
+				}
+				return ""
+			},
+		},
+		{
+			name: "year 2100", edit: func(q *QSO) { q.Time = time.Date(2100, 6, 1, 12, 0, 0, 0, time.UTC) },
+			check: func(q QSO) string {
+				if q.Time.Year() != 2100 {
+					return fmt.Sprintf("Time = %v, want the year 2100", q.Time)
+				}
+				return ""
+			},
+		},
+		// The converter keeps the satellite names and drops their dates
+		// (tqslconvert.cpp:177-185). AO-3 flew in 1965 (config.xml:7710).
+		{
+			name: "satellite outside its dates", edit: func(q *QSO) { q.PropMode, q.SatName = "SAT", "AO-3" },
+			check: func(q QSO) string {
+				if q.SatName != "AO-3" || q.PropMode != "SAT" {
+					return fmt.Sprintf("PropMode, SatName = %q, %q, want SAT, AO-3", q.PropMode, q.SatName)
+				}
+				return ""
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQSO()
+			tc.edit(&q)
+			got, err := cfg.NormalizeQSO(q, tc.opt)
+			if tc.field != "" {
+				wantQSOError(t, err, tc.field, tc.detail)
+				return
+			}
+			if err != nil {
+				t.Fatalf("NormalizeQSO: %v", err)
+			}
+			if msg := tc.check(got); msg != "" {
+				t.Error(msg)
+			}
+		})
 	}
 }
 

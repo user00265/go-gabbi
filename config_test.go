@@ -3,10 +3,14 @@ package gabbi
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
+	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -426,16 +430,22 @@ func TestInferBandOpenHigh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
-	if got := cfg.inferBand("9e9"); got != "" {
-		// No exponent support: "9e9" reads as 9.
-		t.Errorf("inferBand(9e9) = %q, want empty", got)
+	// atof reads the exponent, so 9e9 MHz is above the low edge of an open band.
+	if got := cfg.inferBand("9e9"); got != "SUBMM" {
+		t.Errorf("inferBand(9e9) = %q, want SUBMM", got)
 	}
 	if got := cfg.inferBand("500000"); got != "SUBMM" {
 		t.Errorf("inferBand(500000) = %q, want SUBMM", got)
 	}
 }
 
+// TestAtof compares atof with C atof in the C locale on named rows. Every
+// want is the result glibc's atof gave for the input, as recorded in
+// testdata/atof/glibc.txt. TrustedQSL calls atof on FREQ and FREQ_RX
+// (tqslconvert.cpp:994, 998) and in tqsl_infer_band (tqslconvert.cpp:606).
+// TestAtofMatchesGlibc checks the recorded values themselves.
 func TestAtof(t *testing.T) {
+	inf, nan := math.Inf(1), math.NaN()
 	tests := []struct {
 		in   string
 		want float64
@@ -450,17 +460,227 @@ func TestAtof(t *testing.T) {
 		{".5", 0.5},
 		{"5.", 5},
 		{"14.074.5", 14.074},
-		// C atof gives 1000 (C11 7.22.1.3). This helper keeps only the
-		// decimal prefix; unreachable for FREQ because NormalizeQSO rejects
-		// non-ADIF-Number values (Ruling AR).
-		{"1e3", 1},
 		{"-", 0},
 		{".", 0},
+		{"0", 0},
+		{"0.0", 0},
+		{"+14.074", 14.074},
+		{"14,074", 14},
+		{"14.074MHz", 14.074},
+		{"1.4e1", 14},
+		{"1e3", 1000},
+		{"1E3", 1000},
+		{"+.5e1", 5},
+		{".e1", 0},
+		{"1e", 1},
+		{"1e+", 1},
+		{"0e5", 0},
+		{"1e-400", 0},
+		{"1e5000", inf},
+		{"9e9", 9e9},
+		{"0x1A", 26},
+		{"0x", 0},
+		{"0x.", 0},
+		{"0x0", 0},
+		{"0x.8", 0.5},
+		{"0x1p3", 8},
+		{"0x1P", 1},
+		{"inf", inf},
+		{"Infinity", inf},
+		{"infx", inf},
+		{"-inf", -inf},
+		{"nan", nan},
+		{"-nan", nan},
 	}
 	for _, tt := range tests {
-		if got := atof(tt.in); got != tt.want {
+		got := atof(tt.in)
+		if got != tt.want && !(math.IsNaN(got) && math.IsNaN(tt.want)) {
 			t.Errorf("atof(%q) = %v, want %v", tt.in, got, tt.want)
 		}
+	}
+}
+
+// TestWithModeMap: tqsl_setADIFMode uppercases the key and the value and
+// replaces an entry with the same key (location.cpp:1550-1566).
+func TestWithModeMap(t *testing.T) {
+	cfg := loadTestConfig(t, "config-11.35.xml")
+	vara := func(c *Config) (QSO, error) {
+		q := baseQSO()
+		q.Mode = "VARA"
+		return c.NormalizeQSO(q, NormalizeOptions{})
+	}
+	t.Run("adds", func(t *testing.T) {
+		got, err := cfg.WithModeMap(map[string]string{"VARA": "DATA"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		q, err := vara(got)
+		if err != nil || q.Mode != "DATA" {
+			t.Errorf("VARA: Mode %q, err %v, want DATA", q.Mode, err)
+		}
+		_, err = vara(cfg)
+		wantQSOError(t, err, "MODE", "Invalid MODE (VARA)")
+	})
+	t.Run("lowercase", func(t *testing.T) {
+		got, err := cfg.WithModeMap(map[string]string{"vara": "data", "mfsk%vara": "cw"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		if g := got.mapMode("VARA", ""); g != "DATA" {
+			t.Errorf("mapMode(VARA) = %q, want DATA", g)
+		}
+		if g := got.mapMode("MFSK", "VARA"); g != "CW" {
+			t.Errorf("mapMode(MFSK, VARA) = %q, want CW", g)
+		}
+	})
+	t.Run("replaces and leaves the receiver alone", func(t *testing.T) {
+		if g := cfg.mapMode("CW", ""); g != "CW" {
+			t.Fatalf("mapMode(CW) = %q before, want CW", g)
+		}
+		before := maps.Clone(cfg.adifMap)
+		got, err := cfg.WithModeMap(map[string]string{"CW": "SSB", "VARA": "DATA"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		if g := got.mapMode("CW", ""); g != "SSB" {
+			t.Errorf("copy: mapMode(CW) = %q, want SSB", g)
+		}
+		if g := cfg.mapMode("CW", ""); g != "CW" {
+			t.Errorf("receiver: mapMode(CW) = %q, want CW", g)
+		}
+		if !maps.Equal(cfg.adifMap, before) {
+			t.Error("receiver's ADIF map changed")
+		}
+		// The copy keeps the rest of the configuration.
+		if !got.hasMode("CW") || got.sigspec.Name != cfg.sigspec.Name || len(got.bands) != len(cfg.bands) {
+			t.Error("copy lost configuration data")
+		}
+	})
+	t.Run("input map is not kept", func(t *testing.T) {
+		m := map[string]string{"VARA": "DATA"}
+		got, err := cfg.WithModeMap(m)
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		m["VARA"] = "CW"
+		if g := got.mapMode("VARA", ""); g != "DATA" {
+			t.Errorf("mapMode(VARA) = %q after the caller changed m, want DATA", g)
+		}
+	})
+	t.Run("again adds and replaces", func(t *testing.T) {
+		first, err := cfg.WithModeMap(map[string]string{"VARA": "DATA", "ARDOP": "DATA"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		second, err := first.WithModeMap(map[string]string{"VARA": "CW"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		if g := second.mapMode("VARA", ""); g != "CW" {
+			t.Errorf("mapMode(VARA) = %q, want CW", g)
+		}
+		if g := second.mapMode("ARDOP", ""); g != "DATA" {
+			t.Errorf("mapMode(ARDOP) = %q, want DATA", g)
+		}
+		if g := first.mapMode("VARA", ""); g != "DATA" {
+			t.Errorf("first: mapMode(VARA) = %q, want DATA", g)
+		}
+	})
+	t.Run("unknown target", func(t *testing.T) {
+		// TrustedQSL checks the target only when a QSO uses it.
+		got, err := cfg.WithModeMap(map[string]string{"VARA": "BOGUS"})
+		if err != nil {
+			t.Fatalf("WithModeMap: %v", err)
+		}
+		_, err = vara(got)
+		wantQSOError(t, err, "MODE", "Invalid MODE (BOGUS)")
+	})
+	t.Run("empty", func(t *testing.T) {
+		got, err := cfg.WithModeMap(nil)
+		if err != nil || got == cfg || !maps.Equal(got.adifMap, cfg.adifMap) {
+			t.Errorf("WithModeMap(nil) = %p, %v, want a copy of the same map", got, err)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		m    map[string]string
+	}{
+		{"empty key", map[string]string{"": "DATA"}},
+		{"empty value", map[string]string{"VARA": ""}},
+		{"NUL in key", map[string]string{"VA\x00RA": "DATA"}},
+		{"NUL in value", map[string]string{"VARA": "DA\x00TA"}},
+		{"case conflict", map[string]string{"vara": "DATA", "VARA": "CW"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := cfg.WithModeMap(tc.m)
+			if !errors.Is(err, ErrConfig) || got != nil {
+				t.Errorf("WithModeMap = %v, %v, want nil and ErrConfig", got, err)
+			}
+		})
+	}
+	t.Run("same value in two cases", func(t *testing.T) {
+		if _, err := cfg.WithModeMap(map[string]string{"vara": "DATA", "VARA": "data"}); err != nil {
+			t.Errorf("WithModeMap: %v", err)
+		}
+	})
+	t.Run("nil receiver", func(t *testing.T) {
+		var c *Config
+		if got, err := c.WithModeMap(nil); !errors.Is(err, ErrConfig) || got != nil {
+			t.Errorf("WithModeMap = %v, %v, want nil and ErrConfig", got, err)
+		}
+	})
+	// testdata/tq8/*/chained was generated with tqsl_setADIFMode("CW", "SSB")
+	// and ("SSB", "DATA"): contacts come out DATA after tCERT and tSTATION,
+	// then SSB.
+	t.Run("chained", func(t *testing.T) {
+		c := loadTQ8Case(t, "chained")
+		if len(c.ModeMap) != 2 {
+			t.Fatalf("case has %d mode map entries, want 2", len(c.ModeMap))
+		}
+		for _, version := range fixtureVersions() {
+			cs := newCaseSigner(t, version, c)
+			if g := cs.cfg.mapMode("CW", ""); g != "SSB" {
+				t.Fatalf("mapMode(CW) = %q, want SSB", g)
+			}
+			out, rep, err := cs.sign(t, 1)
+			cs.checkRun(t, 1, out, rep, err)
+		}
+	})
+}
+
+// TestAtofMatchesGlibc compares atof with the output of testdata/atof/atof.c
+// for every input listed there. Lines are "hex of input", a tab, then the
+// IEEE-754 bits of C atof's result or "nan". Bits are compared, so the sign
+// of a zero counts.
+func TestAtofMatchesGlibc(t *testing.T) {
+	n := 0
+	for i, line := range strings.Split(string(readTestdata(t, "atof/glibc.txt")), "\n") {
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		hexIn, rec, ok := strings.Cut(line, "\t")
+		in, err := hex.DecodeString(hexIn)
+		if !ok || err != nil {
+			t.Fatalf("testdata/atof/glibc.txt:%d: malformed line %q", i+1, line)
+		}
+		n++
+		got := atof(string(in))
+		if rec == "nan" {
+			if !math.IsNaN(got) {
+				t.Errorf("atof(%q) = %v, glibc NaN", in, got)
+			}
+			continue
+		}
+		want, err := strconv.ParseUint(rec, 16, 64)
+		if err != nil || len(rec) != 16 {
+			t.Fatalf("testdata/atof/glibc.txt:%d: malformed result %q", i+1, rec)
+		}
+		if bits := math.Float64bits(got); bits != want {
+			t.Errorf("atof(%q) = %v (%016x), glibc %016x (%v)", in, got, bits, want, math.Float64frombits(want))
+		}
+	}
+	if n == 0 {
+		t.Fatal("testdata/atof/glibc.txt has no inputs")
 	}
 }
 

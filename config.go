@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -847,6 +848,52 @@ func (c *Config) inferBand(freq string) string {
 	return ""
 }
 
+// WithModeMap returns a copy of c whose ADIF mode lookup also holds m, the
+// custom mode map of a TrustedQSL user. A key is an ADIF MODE, a SUBMODE or a
+// "MODE%SUBMODE" pair, and the value is the mode to sign, such as
+// {"VARA": "DATA"}. Keys and values are uppercased. An entry replaces a
+// configuration entry with the same key, as tqsl_setADIFMode does
+// (location.cpp:1550-1566). Calling WithModeMap on the result adds to it,
+// and a later entry replaces an earlier one.
+//
+// A value does not have to be a known mode: TrustedQSL does not check it
+// when it sets the mapping, and NormalizeQSO reports Invalid MODE for a QSO
+// that maps to an unknown one. A key equal to a standard mode name is
+// accepted too. TrustedQSL's application drops such an entry with a warning
+// (apps/tqsl.cpp:683-712), so an application that wants the same behavior
+// checks before calling.
+//
+// An empty key or value, a NUL byte in either, or two keys that differ only
+// in case and map to different modes gives an error wrapping [ErrConfig].
+// The receiver is not changed. A nil Config also gives an error wrapping
+// [ErrConfig].
+func (c *Config) WithModeMap(m map[string]string) (*Config, error) {
+	if c == nil {
+		return nil, fmt.Errorf("%w: nil Config", ErrConfig)
+	}
+	add := make(map[string]string, len(m))
+	for k, v := range m {
+		if k == "" || v == "" {
+			return nil, fmt.Errorf("%w: mode map entry %q to %q: key and value must not be empty", ErrConfig, k, v)
+		}
+		if strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
+			return nil, fmt.Errorf("%w: mode map entry %q to %q: contains NUL byte", ErrConfig, k, v)
+		}
+		uk, uv := asciiUpper(k), asciiUpper(v)
+		if old, ok := add[uk]; ok && old != uv {
+			return nil, fmt.Errorf("%w: mode map key %q appears in two cases with different values", ErrConfig, uk)
+		}
+		add[uk] = uv
+	}
+	// A Config is read-only after parsing, so the copy shares everything
+	// except the ADIF map with c.
+	cp := *c
+	cp.adifMap = make(map[string]string, len(c.adifMap)+len(add))
+	maps.Copy(cp.adifMap, c.adifMap)
+	maps.Copy(cp.adifMap, add)
+	return &cp, nil
+}
+
 // mapMode maps an ADIF mode and submode to a GAbbI mode through the adifmap,
 // trying mode%submode, then submode, then mode (tqslconvert.cpp:1409-1427).
 // Lookups are uppercased. It returns "" when nothing matches, in which case
@@ -914,9 +961,12 @@ func asciiUpper(s string) string {
 	return s
 }
 
-// atof mirrors C atof for plain decimals: it skips leading C whitespace and
-// parses the longest prefix of the form [sign] digits [. digits], giving 0
-// when there is none. Exponents, hex and inf/nan are not recognized.
+// atof mirrors C atof in the C locale: it skips leading C whitespace and
+// reads the longest prefix that is a decimal number with an optional
+// exponent, a hexadecimal number with an optional binary exponent, "inf",
+// "infinity" or "nan" (C11 7.22.1.1, 7.22.1.3), each with an optional sign.
+// It gives 0 when there is no such prefix. A value too large for float64
+// gives an infinity, as strtod does.
 func atof(s string) float64 {
 	i := 0
 	for i < len(s) && isCSpace(s[i]) {
@@ -926,26 +976,80 @@ func atof(s string) float64 {
 	if i < len(s) && (s[i] == '+' || s[i] == '-') {
 		i++
 	}
+	neg := start < i && s[start] == '-'
+	rest := s[i:]
+	switch {
+	case hasFoldPrefix(rest, "inf"):
+		if neg {
+			return math.Inf(-1)
+		}
+		return math.Inf(1)
+	case hasFoldPrefix(rest, "nan"):
+		return math.NaN()
+	}
+	end, hex := i, false
+	if len(rest) > 2 && rest[0] == '0' && (rest[1] == 'x' || rest[1] == 'X') {
+		// "0x" counts only when a hex digit follows, possibly after a point.
+		j := 2
+		if j < len(rest) && rest[j] == '.' {
+			j++
+		}
+		if j < len(rest) && isHexDigit(rest[j]) {
+			hex = true
+		}
+	}
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	expChar := byte('e')
+	if hex {
+		isDigit, expChar = isHexDigit, 'p'
+		end += 2
+	}
 	digits := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
+	for end < len(s) && isDigit(s[end]) {
+		end++
 		digits++
 	}
-	if i < len(s) && s[i] == '.' {
-		i++
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
+	if end < len(s) && s[end] == '.' {
+		end++
+		for end < len(s) && isDigit(s[end]) {
+			end++
 			digits++
 		}
 	}
 	if digits == 0 {
 		return 0
 	}
-	v, err := strconv.ParseFloat(s[start:i], 64)
-	if err != nil {
-		return 0
+	hasExp := false
+	if end < len(s) && s[end]|0x20 == expChar {
+		j := end + 1
+		if j < len(s) && (s[j] == '+' || s[j] == '-') {
+			j++
+		}
+		if j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			end, hasExp = j, true
+		}
 	}
+	num := s[start:end]
+	if hex && !hasExp {
+		num += "p0"
+	}
+	// ParseFloat returns the nearest value, an infinity on overflow, with
+	// a range error that strtod does not report.
+	v, _ := strconv.ParseFloat(num, 64)
 	return v
+}
+
+// hasFoldPrefix reports whether s starts with the lowercase ASCII prefix p,
+// ignoring case.
+func hasFoldPrefix(s, p string) bool {
+	return len(s) >= len(p) && strings.EqualFold(s[:len(p)], p)
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // strtol mirrors C strtol in base 10: it skips leading C whitespace and

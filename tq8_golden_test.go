@@ -50,8 +50,6 @@ type tq8Rejection struct {
 // leave its tCONTACT out of the expected records. TestSignPolicyMatchesTrustedQSL
 // fails if an entry is never applied. No other QSO may be listed here.
 var tq8Exceptions = map[tq8Exception]tq8Rejection{
-	{"junk", 4}: {"FREQ", "pending Task 6: FREQ \".\" reads as 0 and TrustedQSL clears it (tqslconvert.cpp:991-995); go-gabbi rejects it as not an ADIF Number"},
-	{"junk", 5}: {"FREQ", "pending Task 6: FREQ \"abc\" reads as 0 and TrustedQSL clears it (tqslconvert.cpp:991-995); go-gabbi rejects it as not an ADIF Number"},
 	{"junk", 6}: {"FREQ", "permanent, ledger Ruling AR: FREQ \"+14.074\" is not an ADIF Number, and TrustedQSL would sign the raw text (tqslconvert.cpp:991-999)"},
 	{"junk", 10}: {"MODE", "permanent, audit B-2: a QSO cannot tell a blank MODE from an absent one, and TrustedQSL rejects an absent MODE " +
 		"(tqslconvert.cpp:984-987, 1409-1429)"},
@@ -300,9 +298,11 @@ type caseSigner struct {
 func newCaseSigner(t *testing.T, version string, c tq8Case) *caseSigner {
 	t.Helper()
 	cs := &caseSigner{version: version, c: c, cfg: loadTestConfig(t, "config-11.35.xml"), store: newMapStore()}
+	modeMap := map[string]string{}
 	for _, m := range c.ModeMap {
-		cs.cfg.adifMap[m[0]] = m[1]
+		modeMap[m[0]] = m[1]
 	}
+	cs.cfg = withModeMap(t, cs.cfg, modeMap)
 	for _, f := range c.Certs {
 		cs.creds = append(cs.creds, newTestCredentialWith(t, f))
 	}

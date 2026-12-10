@@ -15,7 +15,12 @@ type QSO struct {
 	// the matching frequency.
 	Band, BandRX string
 	// Mode and Submode are the ADIF mode and submode. They are mapped to
-	// one GAbbI mode through the configuration's ADIF mode map.
+	// one GAbbI mode through the configuration's ADIF mode map, which
+	// [Config.WithModeMap] extends. Mode must not be blank, even when
+	// Submode is set. TrustedQSL signs a QSO whose MODE is present but
+	// blank when its SUBMODE maps (tqslconvert.cpp:984-987, 1409-1429), but
+	// a QSO value cannot tell a blank Mode from an absent one, and
+	// TrustedQSL rejects an absent MODE (tqslconvert.cpp:1355-1360).
 	Mode, Submode string
 	// Freq and FreqRX are frequencies in MHz, such as "14.074".
 	Freq, FreqRX string
@@ -50,17 +55,21 @@ type NormalizeOptions struct {
 // NormalizeQSO checks q and returns it in the form TrustedQSL signs, as its
 // ADIF converter does (tqslconvert.cpp):
 //
-//   - A field longer than TrustedQSL's ADIF limit, counted before trimming,
-//     is rejected: 20 bytes for CALL, FREQ, FREQ_RX, SAT_NAME and
+//   - A field longer than TrustedQSL's classic ADIF limit, counted before
+//     trimming, is rejected: 20 bytes for CALL, FREQ, FREQ_RX, SAT_NAME and
 //     PROP_MODE, 16 for MODE and SUBMODE, 6 for BAND and BAND_RX.
+//     TrustedQSL checks them in its classic ADIF reader (adif.cpp:448-459)
+//     and has none in its ADX reader (adif.cpp:348-355); they apply to every
+//     QSO here.
 //   - Text fields are trimmed of ASCII whitespace (C isspace only, so a
 //     non-breaking space is kept) and CALL, BAND, BAND_RX, MODE, SUBMODE,
 //     PROP_MODE and SAT_NAME are uppercased (ASCII only). SAT_NAME "AO-07"
 //     becomes "AO-7".
-//   - In FREQ and FREQ_RX every '.' after the first is dropped. The result
-//     must then be an ADIF Number: an optional '-', digits and at most one
-//     '.', with at least one digit ("14.074", "5." and ".5" all qualify).
-//     A frequency that reads as 0 is cleared.
+//   - In FREQ and FREQ_RX every '.' after the first is dropped. A result
+//     that C atof reads as 0 (".", "-", "abc", "0") is cleared, and the QSO
+//     goes on with its band (tqslconvert.cpp:991-999). Any other result must
+//     be an ADIF Number: an optional '-', digits and at most one '.', with
+//     at least one digit ("14.074", "5." and ".5" all qualify).
 //   - A missing BAND or BAND_RX is inferred from FREQ or FREQ_RX, unless
 //     FirstRecord is set.
 //   - The callsign must look like an amateur callsign, unless
@@ -74,18 +83,28 @@ type NormalizeOptions struct {
 //     with, and only with, PROP_MODE "SAT".
 //   - Time is converted to UTC and truncated to the second.
 //
-// Two deliberate deviations:
+// Deliberate deviations:
 //
+//   - A blank MODE is rejected even when SUBMODE would map to a mode
+//     (see [QSO].Mode).
 //   - A field that is empty after trimming counts as unset. In TrustedQSL a
 //     present but whitespace-only field still counts as set
 //     (tqslconvert.cpp:977-987) and fails a later check instead, so the
 //     error message can differ.
-//   - The ADIF Number check on FREQ and FREQ_RX (ADIF 3.1.6, Data Types,
-//     Number) is stricter than TrustedQSL, which reads the value with C
-//     atof and so accepts text such as "1e3", "0x1A" or "14,074". atof
-//     would read those differently from the text that gets signed, so
-//     they give an error here (Detail "Invalid FREQ (...): not an ADIF
-//     Number") instead of a signature over a frequency nobody meant.
+//   - The ADIF Number check on a FREQ or FREQ_RX that atof does not read as
+//     0 (ADIF 3.1.6, Data Types, Number) is stricter than TrustedQSL. For
+//     text that is not an ADIF Number, such as "+14.074" or "1e3",
+//     TrustedQSL has three outcomes. With no BAND it infers one from the
+//     text (tqslconvert.cpp:1233-1234), and the QSO fails with Invalid BAND
+//     () when no band contains the value (1438-1443). With a BAND other than
+//     SUBMM that differs from the inferred band, it clears the frequency and
+//     signs the QSO without it (1452-1456). Otherwise it signs the text as
+//     it is. FREQ_RX follows the same rules with BAND_RX, except that an
+//     empty BAND_RX is allowed (1235-1236, 1445, 1457-1460), so a FREQ_RX
+//     in no band is signed as it is. go-gabbi gives an error on the
+//     frequency in every case (Detail "Invalid FREQ (...): not an ADIF
+//     Number"), because the signed text and atof's reading of it can
+//     disagree.
 //   - NUL bytes in text fields are rejected, avoiding C string truncation.
 //
 // Errors are a [*QSOError] with Index -1 that wraps [ErrInvalidQSO]. Its
@@ -272,19 +291,17 @@ func trimC(s string) string {
 }
 
 // normalizeFreq normalizes the FREQ or FREQ_RX value raw, whose length
-// precheckQSO has already checked: it trims it, applies fix_freq, checks
-// that the result is an ADIF Number, and clears a value whose atof is 0
-// (tqslconvert.cpp:994-995). An empty value stays empty.
+// precheckQSO has already checked: it trims it and applies fix_freq. A result
+// whose atof is 0 is cleared, as TrustedQSL does (tqslconvert.cpp:994-995,
+// 998-999). Any other result must be an ADIF Number. An empty value stays
+// empty.
 func normalizeFreq(field, raw string) (string, error) {
 	s := fixFreq(trimC(raw))
-	if s == "" {
+	if atof(s) == 0 {
 		return "", nil
 	}
 	if !isADIFNumber(s) {
 		return "", qsoErr(field, "Invalid "+field+" ("+trimC(raw)+"): not an ADIF Number")
-	}
-	if atof(s) == 0 {
-		return "", nil
 	}
 	return s, nil
 }

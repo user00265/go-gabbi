@@ -36,6 +36,16 @@ func loadTestConfig(t testing.TB, name string) *Config {
 	return cfg
 }
 
+// withModeMap returns cfg.WithModeMap(m) and fails the test on any error.
+func withModeMap(t testing.TB, cfg *Config, m map[string]string) *Config {
+	t.Helper()
+	got, err := cfg.WithModeMap(m)
+	if err != nil {
+		t.Fatalf("WithModeMap: %v", err)
+	}
+	return got
+}
+
 // ARRL OIDs under 1.3.6.1.4.1.12348.1 (tqsllib.cpp:64-96).
 var (
 	testOIDCallsign     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 12348, 1, 1}
