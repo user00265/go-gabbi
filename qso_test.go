@@ -464,9 +464,12 @@ func TestNormalizeQSOFreqZeroIsCleared(t *testing.T) {
 		})
 	}
 	// TrustedQSL counts a present FREQ as a band before it clears it
-	// (tqslconvert.cpp:991-995). A QSO with only such a FREQ is not missing
-	// a band or frequency (1349-1353); it has no band to infer
-	// (1233-1234) and fails the band check (1438-1444).
+	// (tqslconvert.cpp:991-995). A QSO with only such a FREQ is not
+	// missing a band or frequency (1349-1353); it has no band to infer
+	// (1233-1234) and fails the band check (1438-1444). The fixture case
+	// freq-nonband shows "Invalid BAND ()" for FREQ ".", "0" and "abc",
+	// in the middle of a file and as its first QSO.
+	// TestSignPolicyMatchesTrustedQSL compares go-gabbi's text with it.
 	t.Run("no band", func(t *testing.T) {
 		for _, first := range []bool{false, true} {
 			q := baseQSO()
@@ -682,10 +685,11 @@ func TestNormalizeQSOJunk(t *testing.T) {
 		// cannot tell blank from absent, which TrustedQSL rejects
 		// (tqslconvert.cpp:1355-1360).
 		{name: "blank mode with submode", edit: func(q *QSO) { q.Mode, q.Submode = " ", "FT4" }, field: "MODE", detail: "Invalid contact - QSO does not specify a mode"},
-		// Differs: TrustedQSL counts a present but blank BAND and FREQ as
-		// set (tqslconvert.cpp:982, 992) and fails the band check with
-		// "Invalid BAND ()" (tqslconvert.cpp:1438-1444). go-gabbi counts
-		// them as unset.
+		// Differs in the message only. TrustedQSL fails a blank BAND and
+		// FREQ with "Invalid BAND ()" (fixture case freq-nonband);
+		// go-gabbi treats a value that trims to empty as absent
+		// (qso.go:221). Both reject the QSO. The steps are in the
+		// tq8MessageDifferences entry in tq8_golden_test.go.
 		{name: "blank band and freq", edit: func(q *QSO) { q.Band, q.Freq = " ", " " }, field: "BAND", detail: "Invalid contact - QSO does not specify a band or frequency"},
 		// tqslconvert.cpp:1477-1483.
 		{name: "sat with blank name", edit: func(q *QSO) { q.PropMode, q.SatName = "SAT", " " }, field: "PROP_MODE", detail: "PROP_MODE = 'SAT' but no SAT_NAME"},

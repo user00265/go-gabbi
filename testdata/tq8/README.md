@@ -63,6 +63,7 @@ tests in `fixture_test.go`; the harness does not run them.
 | `calls` | Call sign shapes. |
 | `first-freq`, `first-baddate`, `first-nocall` | The first record or records have no BAND. |
 | `junk` | Invalid records between valid ones. |
+| `freq-nonband` | A FREQ that reads as zero and no BAND, or a blank BAND and FREQ, after a valid record (run 1) and as the first record (run 2). |
 | `daterange`, `daterange-filter` | Certificate date ranges, and a date filter that drops one QSO. TrustedQSL applies the filter before the certificate check, so the filter has its own case. |
 | `station-ca`, `station-ja`, `station-fi`, `station-us-park`, `station-us-nostate`, `station-zones-none`, `station-grid-list`, `station-grid-lower` | Station records for other entities and for missing or unusual fields. |
 | `dupe-same`, `dupe-changed`, `dupe-gained`, `dupe-lost`, `dupe-legacy`, `dupe-legacy-current`, `restart` | The duplicate database. |
@@ -79,11 +80,15 @@ placeholder.
 
 `TestSignTrustedQSLGolden` runs every case for every version in
 `fixtureVersions()`. A case whose events hold an error other than 23 and 37 is
-skipped, with the codes in the skip message, because the policy test covers
-what to do with a bad QSO. For the other cases the test signs each run with
-`Compliant`, then compares the records, the report and the duplicate store
-with the run's `.gabbi`, `.events` and `.db`. `tq8KnownGaps` lists the cases
-that do not pass yet, each with an audit finding id.
+skipped, with the codes in the skip message. It must be in `tq8PolicyCases` or
+in `tq8OwnTestCases` with the test that runs it, and the golden test fails if
+it is in neither. `TestSignPolicyMatchesTrustedQSL` compares each QSO's outcome
+and, for a QSO TrustedQSL rejected with its custom error, the error text,
+except the QSOs in `tq8MessageDifferences`. For a case without such errors, the
+golden test signs each run with `Compliant`, then compares the records, the
+report and the duplicate store with the run's `.gabbi`, `.events` and `.db`.
+`tq8KnownGaps` lists the cases that do not pass yet, each with an audit finding
+id.
 
 `TestFixtureVersionsAgree` checks that 2.8.7 and 2.8.8 gave the same results.
 Events and databases must match byte for byte. Records must match once the

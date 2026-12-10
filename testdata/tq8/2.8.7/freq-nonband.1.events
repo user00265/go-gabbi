@@ -1,0 +1,10 @@
+REC IDENT
+REC tCERT
+REC tSTATION
+ERR 23	Certificate not initialized for signing	
+REC tCONTACT
+ERR 4	Invalid BAND ()	Invalid BAND ()
+ERR 4	Invalid BAND ()	Invalid BAND ()
+ERR 4	Invalid BAND ()	Invalid BAND ()
+ERR 4	Invalid BAND ()	Invalid BAND ()
+REC tCONTACT

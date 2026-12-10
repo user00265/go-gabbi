@@ -1,0 +1,13 @@
+# FREQ values that read as zero and no BAND, and a blank BAND and FREQ,
+# after a valid first record. Run 2 starts with a zero FREQ.
+cert KF0TST 291 2020-01-01 2035-12-31 12345
+station CALL KF0TST
+station DXCC 291
+station GRIDSQUARE EM10DH
+station CQZ 4
+station ITUZ 7
+station IOTA na-001
+station US_STATE TX
+station US_COUNTY Travis
+run freq-nonband.adi allowdupes=0 commit=0
+run freq-nonband-first.adi allowdupes=0 commit=0

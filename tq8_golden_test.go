@@ -50,9 +50,44 @@ type tq8Rejection struct {
 // leave its tCONTACT out of the expected records. TestSignPolicyMatchesTrustedQSL
 // fails if an entry is never applied. No other QSO may be listed here.
 var tq8Exceptions = map[tq8Exception]tq8Rejection{
-	{"junk", 6}: {"FREQ", "permanent, ledger Ruling AR: FREQ \"+14.074\" is not an ADIF Number, and TrustedQSL would sign the raw text (tqslconvert.cpp:991-999)"},
-	{"junk", 10}: {"MODE", "permanent, audit B-2: a QSO cannot tell a blank MODE from an absent one, and TrustedQSL rejects an absent MODE " +
-		"(tqslconvert.cpp:984-987, 1409-1429)"},
+	{"junk", 6}: {"FREQ", "permanent: FREQ \"+14.074\" is not an ADIF Number, and TrustedQSL would sign the raw text (tqslconvert.cpp:991-999)"},
+	{"junk", 10}: {"MODE", "permanent: the record has <MODE:0>. TrustedQSL's trailing white-space strip has no lower bound, so for an empty " +
+		"value it reads the byte before the buffer (tqslconvert.cpp:966-968); the field is still set, and the mode comes " +
+		"from SUBMODE (984-987, 1409-1429). A QSO cannot tell a blank MODE from an absent one, and TrustedQSL rejects " +
+		"an absent MODE."},
+}
+
+// tq8Message names one QSO by case, 1-based run and 0-based input index.
+type tq8Message struct {
+	Case       string
+	Run, Index int
+}
+
+// tq8MessageDiff is a QSO that both libraries reject with different text:
+// TrustedQSL's custom error text, the *QSOError Detail go-gabbi gives, and
+// the reason.
+type tq8MessageDiff struct {
+	TQSL, Gabbi, Reason string
+}
+
+// tq8MessageDifferences lists the QSOs that TrustedQSL rejects with its
+// custom error (code 4) and whose go-gabbi Detail is not the same text. For
+// every other such QSO the Detail must equal TrustedQSL's text. The tests
+// fail on an entry whose texts are equal, never applied, or stale.
+var tq8MessageDifferences = map[tq8Message]tq8MessageDiff{
+	{"freq-nonband", 1, 4}: {
+		TQSL:  "Invalid BAND ()",
+		Gabbi: "Invalid contact - QSO does not specify a band or frequency",
+		Reason: "TrustedQSL strips white space from each field value (tqslconvert.cpp:960-969), so a " +
+			"one-space BAND or FREQ becomes an empty string that is not NULL. The trailing strip has " +
+			"no lower bound, so it also reads the byte before the buffer (966-968). Any non-NULL value " +
+			"sets band_set (982-983, 991-992), and an empty frequency infers an empty band " +
+			"(1233-1234; tqsl_infer_band returns \"\" when no band matches, 636), so the band " +
+			"lookup fails (1438-1444). A QSO has no flag for a present field, and precheckQSO " +
+			"treats a value that trims to empty as absent (qso.go:221), so go-gabbi reports " +
+			"the missing band or frequency, as TrustedQSL does for a record with neither " +
+			"field (1349-1353). Both reject the QSO.",
+	},
 }
 
 // fixtureErrorCodes returns the codes of the QSO errors in events, leaving
@@ -68,12 +103,48 @@ func fixtureErrorCodes(events []fixtureEvent) []int {
 	return codes
 }
 
+// tq8OwnTestCases lists the cases whose events hold a policy error and that
+// a test other than TestSignPolicyMatchesTrustedQSL runs, with that test.
+var tq8OwnTestCases = map[string]string{
+	"deferred-station": "TestSignDeferredStationMatchesTrustedQSL",
+}
+
+// caseErrorCodes returns the QSO error codes (see fixtureErrorCodes) of every
+// run of case c.
+func caseErrorCodes(t *testing.T, version string, c tq8Case) []int {
+	t.Helper()
+	var codes []int
+	for run := 1; run <= len(c.Runs); run++ {
+		for _, code := range fixtureErrorCodes(readEvents(t, version, c.Name, run)) {
+			if !slices.Contains(codes, code) {
+				codes = append(codes, code)
+			}
+		}
+	}
+	return codes
+}
+
 // TestSignTrustedQSLGolden signs each case's QSOs and compares the records
 // with what TrustedQSL wrote, for every fixture version. A case whose events
 // hold an error other than a duplicate is a policy question and belongs to
-// TestSignPolicyMatchesTrustedQSL.
+// TestSignPolicyMatchesTrustedQSL or to a test named in tq8OwnTestCases. The
+// parent test checks that every such case is in one of those two lists.
 func TestSignTrustedQSLGolden(t *testing.T) {
 	cases := caseNames(t, "tq8")
+	for name, test := range tq8OwnTestCases {
+		if !slices.Contains(cases, name) {
+			t.Errorf("tq8OwnTestCases[%q] (%s) is not a case in testdata/tq8/cases", name, test)
+		}
+	}
+	for _, version := range fixtureVersions() {
+		for _, name := range cases {
+			codes := caseErrorCodes(t, version, loadTQ8Case(t, name))
+			_, own := tq8OwnTestCases[name]
+			if len(codes) > 0 && !own && !slices.Contains(tq8PolicyCases, name) {
+				t.Errorf("%s case %s: TrustedQSL reports error codes %v, and no test runs it: add it to tq8PolicyCases, or to tq8OwnTestCases with its test", version, name, codes)
+			}
+		}
+	}
 	for _, m := range []struct {
 		name string
 		keys []string
@@ -92,16 +163,12 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 			for _, name := range cases {
 				t.Run(name, func(t *testing.T) {
 					c := loadTQ8Case(t, name)
-					var codes []int
-					for run := 1; run <= len(c.Runs); run++ {
-						for _, code := range fixtureErrorCodes(readEvents(t, version, name, run)) {
-							if !slices.Contains(codes, code) {
-								codes = append(codes, code)
-							}
+					if codes := caseErrorCodes(t, version, c); len(codes) > 0 {
+						runner := "TestSignPolicyMatchesTrustedQSL"
+						if own, ok := tq8OwnTestCases[name]; ok {
+							runner = own
 						}
-					}
-					if len(codes) > 0 {
-						t.Skipf("TrustedQSL reports error codes %v for this case: policy test", codes)
+						t.Skipf("TrustedQSL reports error codes %v for this case: %s runs it", codes, runner)
 					}
 					if id, ok := tq8KnownGaps[name]; ok {
 						t.Skipf("known gap %s", id)
@@ -126,13 +193,14 @@ func TestSignTrustedQSLGolden(t *testing.T) {
 // tq8PolicyCases are the cases TestSignPolicyMatchesTrustedQSL signs.
 var tq8PolicyCases = []string{
 	"first-freq", "first-baddate", "first-nocall", "junk", "daterange",
-	"daterange-filter", "restart", "dupe-same", "dupe-changed",
+	"daterange-filter", "restart", "dupe-same", "dupe-changed", "freq-nonband",
 }
 
 // TestSignPolicyMatchesTrustedQSL signs cases with invalid, out-of-range,
 // date-filtered and duplicate QSOs and compares every QSO's outcome, the
-// records and the store with what TrustedQSL did. tq8Exceptions lists the
-// only QSOs allowed to differ. Each entry must name a QSO of one of this
+// records and the store with what TrustedQSL did, including the text of its
+// custom errors. tq8Exceptions and tq8MessageDifferences list the only
+// differences allowed. Each entry must name a QSO of one of this
 // test's cases, and each case's subtest must apply its own entries, so a
 // run of one case does not depend on the others.
 func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
@@ -149,6 +217,27 @@ func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
 			t.Errorf("tq8Exceptions entry %+v (%s): case %s has at most %d QSOs per run", k, e.Reason, k.Case, most)
 		}
 	}
+	for k, d := range tq8MessageDifferences {
+		if d.TQSL == d.Gabbi {
+			t.Errorf("tq8MessageDifferences entry %+v: the texts are equal, remove the entry", k)
+		}
+		if _, ok := tq8Exceptions[tq8Exception{k.Case, k.Index}]; ok {
+			t.Errorf("tq8MessageDifferences entry %+v shares its case and index with a tq8Exceptions entry: "+
+				"an exception is a QSO TrustedQSL signs, a message difference is one it rejects", k)
+		}
+		if !slices.Contains(tq8PolicyCases, k.Case) {
+			t.Errorf("tq8MessageDifferences entry %+v names a case this test does not run", k)
+			continue
+		}
+		runs := loadTQ8Case(t, k.Case).Runs
+		if k.Run < 1 || k.Run > len(runs) {
+			t.Errorf("tq8MessageDifferences entry %+v: case %s has %d runs", k, k.Case, len(runs))
+			continue
+		}
+		if n := len(readADIFQSOs(t, runs[k.Run-1].ADIF)); k.Index < 0 || k.Index >= n {
+			t.Errorf("tq8MessageDifferences entry %+v: run %d of %s has %d QSOs", k, k.Run, k.Case, n)
+		}
+	}
 	for _, version := range fixtureVersions() {
 		t.Run(version, func(t *testing.T) {
 			for _, name := range tq8PolicyCases {
@@ -156,6 +245,7 @@ func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
 					c := loadTQ8Case(t, name)
 					cs := newCaseSigner(t, version, c)
 					cs.used = map[tq8Exception]bool{}
+					cs.usedMsg = map[tq8Message]bool{}
 					for n := 1; n <= len(c.Runs); n++ {
 						out, rep, err := cs.sign(t, n)
 						cs.checkRun(t, n, out, rep, err)
@@ -164,6 +254,11 @@ func TestSignPolicyMatchesTrustedQSL(t *testing.T) {
 					for k, e := range tq8Exceptions {
 						if k.Case == name && !cs.used[k] {
 							t.Errorf("tq8Exceptions entry %+v (%s) matched no QSO of this case", k, e.Reason)
+						}
+					}
+					for k := range tq8MessageDifferences {
+						if k.Case == name && !cs.usedMsg[k] {
+							t.Errorf("tq8MessageDifferences entry %+v matched no QSO of this case", k)
 						}
 					}
 				})
@@ -334,6 +429,8 @@ type caseSigner struct {
 	store   *mapStore
 	// used, when set, records the tq8Exceptions entries checkRun applies.
 	used map[tq8Exception]bool
+	// usedMsg, when set, records the tq8MessageDifferences entries checkRun applies.
+	usedMsg map[tq8Message]bool
 }
 
 func newCaseSigner(t *testing.T, version string, c tq8Case) *caseSigner {
@@ -417,6 +514,34 @@ func fixtureOutcomes(events []fixtureEvent) []fixtureOutcome {
 	return out
 }
 
+// checkMessage compares go-gabbi's Detail for QSO i of run n with the custom
+// text of the TrustedQSL error that rejected it, allowing the difference
+// listed in tq8MessageDifferences.
+func (cs *caseSigner) checkMessage(t *testing.T, n, i int, custom string, r Result) {
+	t.Helper()
+	var qe *QSOError
+	if !errors.As(r.Err, &qe) {
+		t.Errorf("run %d: Results[%d].Err = %v, want a *QSOError with Detail %q (TrustedQSL)", n, i, r.Err, custom)
+		return
+	}
+	key := tq8Message{cs.c.Name, n, i}
+	d, ok := tq8MessageDifferences[key]
+	if !ok {
+		if qe.Detail != custom {
+			t.Errorf("run %d: Results[%d] Detail %q, want TrustedQSL's text %q", n, i, qe.Detail, custom)
+		}
+		return
+	}
+	switch {
+	case d.TQSL != custom:
+		t.Errorf("run %d: QSO %d: tq8MessageDifferences holds TrustedQSL text %q, the fixture has %q", n, i, d.TQSL, custom)
+	case qe.Detail == custom:
+		t.Errorf("run %d: QSO %d: Detail now equals TrustedQSL's text %q: remove the tq8MessageDifferences entry", n, i, custom)
+	case qe.Detail != d.Gabbi:
+		t.Errorf("run %d: QSO %d: Detail %q, want %q (TrustedQSL %q; %s)", n, i, qe.Detail, d.Gabbi, custom, d.Reason)
+	}
+}
+
 // checkRun compares the result of signing run n with the fixture: each QSO's
 // outcome, the Sign error, Commit and the records. A QSO in tq8Exceptions
 // must be Failed, and its tCONTACT is left out of the expected records.
@@ -455,6 +580,14 @@ func (cs *caseSigner) checkRun(t *testing.T, n int, out []byte, rep Report, err 
 		counts[w.Outcome]++
 		if r.Index != i || r.Outcome != w.Outcome {
 			t.Errorf("run %d: Results[%d] = index %d, %v (%v), want %v (TrustedQSL %+v)", n, i, r.Index, r.Outcome, r.Err, w.Outcome, w.Event)
+		}
+		if w.Outcome == Failed && w.Event.Code == 4 {
+			if cs.usedMsg != nil {
+				cs.usedMsg[tq8Message{cs.c.Name, n, i}] = true
+			}
+			if r.Outcome == Failed {
+				cs.checkMessage(t, n, i, w.Event.Custom, r)
+			}
 		}
 		if w.Event.Code == 29 && !errors.Is(r.Err, ErrDateRange) {
 			t.Errorf("run %d: Results[%d].Err = %v, want ErrDateRange for TrustedQSL error 29", n, i, r.Err)
